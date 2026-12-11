@@ -1,0 +1,8 @@
+import {
+  "jhshuai/json2mbt-examples/github_issue",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/x/fs",
+}
+
+pkgtype(kind: "executable")

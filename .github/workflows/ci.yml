@@ -128,3 +128,44 @@ jobs:
           python3 tools/check_generated.py --cli "$JSON2MBT" \
             --target ${{ matrix.target }} --synthetic \
             --work "$RUNNER_TEMP/generated" "$RUNNER_TEMP/corpus"
+
+  examples:
+    name: Examples
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the registry index
+        run: moon update
+
+      - name: The samples are the examples of GitHub's API description they name
+        run: python3 tools/examples.py samples
+
+      - name: The examples are what json2mbt writes
+        run: |
+          moon build --target native --release cmd/main
+          python3 tools/examples.py check _build/native/release/build/jhshuai/json2mbt-cli/main/main.exe
+
+      - name: The demo reads the samples on every backend, and rejects what they did not show
+        run: |
+          samples=examples/github_issue/samples
+          python3 - <<'PY'
+          import json
+          issue = json.load(open("examples/github_issue/samples/issue.json"))
+          issue["assignee"] = None
+          json.dump(issue, open("_build/null-assignee.json", "w"))
+          PY
+          for target in wasm wasm-gc js native; do
+            moon run examples/demo --target $target -- $samples/*.json > out.txt
+            cat out.txt
+            grep -q 'issue-with-repo-items-0.json: #1347 "Found a bug" by octocat, open, labels: bug, 1 assignee, in octocat/Hello-World$' out.txt
+            if moon run examples/demo --target $target -- _build/null-assignee.json > out.txt; then
+              exit 1
+            fi
+            grep -q 'not an issue at /assignee: expected an object' out.txt
+          done

@@ -5,9 +5,10 @@ target/
 .DS_Store
 __pycache__/
 
-# Not part of the library: the command line tool, the tools that check the
-# generated code, and the workspace that ties them together.
+# Not part of the library: the command line tool, the examples, the tools that
+# check the generated code, and the workspace that ties them together.
 /cmd/
+/examples/
 /tools/
 /moon.work
 /README.md

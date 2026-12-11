@@ -89,6 +89,36 @@ It runs on every backend; it reads files with `moonbitlang/x/fs`. On wasm-gc,
 moonrun 1.0.0-rc2 prints what a program writes to the standard error to the
 standard output, so there use `-o` to keep warnings out of the code.
 
+## A real example
+
+`examples/github_issue/` holds the code and the test that json2mbt wrote for
+four issues from GitHub's REST API description (MIT; where they come from is in
+`samples/SOURCE.md`):
+
+```text
+cd examples/github_issue
+json2mbt --name Issue -o issue.mbt --test issue_wbtest.mbt samples/issue.json \
+  samples/issue-with-pinned-comment.json samples/issue-items-0.json \
+  samples/issue-with-repo-items-0.json
+```
+
+That gives ten structs (`Issue`, `User`, `Label`, `Milestone`, `Repository`
+and others), with two warnings: `closed_at` and `repository.language` are null
+in every sample, so they are `Json`. `examples/demo/` is a program that reads
+issues with these types:
+
+```text
+$ moon run examples/demo -- examples/github_issue/samples/issue-with-repo-items-0.json
+examples/github_issue/samples/issue-with-repo-items-0.json: #1347 "Found a bug" by octocat, open, labels: bug, 1 assignee, in octocat/Hello-World
+```
+
+The types say what the samples showed, and no more. An issue whose
+`closed_at` is a date still decodes, as `Json`, and a key that no sample had
+goes into `extra`; but `"assignee": null`, which none of the four samples has,
+is an error: `not an issue at /assignee: expected an object`. More samples,
+such as a closed issue without an assignee, make the types fit more responses.
+`tools/examples.py check` makes sure the files are what json2mbt writes now.
+
 ## How the types are chosen
 
 All samples of a type are read together, and every place in them (the root,
@@ -285,3 +315,7 @@ The JSON files that `tools/corpus.py` fetches come from the tests of
 [quicktype](https://github.com/glideapps/quicktype), commit `c39af7d3`, which
 is under the Apache License 2.0; quicktype collected them from many sources.
 They are used only to check json2mbt and are not part of this repository.
+
+The samples in `examples/github_issue/samples/` are examples from GitHub's
+[REST API description](https://github.com/github/rest-api-description), commit
+`96e7bb2a`, under the MIT License, which is next to them in `LICENSE.md`.
