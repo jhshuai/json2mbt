@@ -1,0 +1,326 @@
+// Writes the generated MoonBit code: one struct per record with its FromJson
+// and ToJson implementations, one tuple struct per root that is not an
+// object, and the private helpers that the implementations use.
+
+///|
+/// Which helpers the generated code calls, so that only those are written:
+/// an unused private function is a warning in MoonBit.
+priv struct Uses {
+  names : Set[String]
+}
+
+///|
+fn Uses::use_(self : Uses, name : String) -> Unit {
+  self.names.insert(name)
+}
+
+///|
+fn Uses::has(self : Uses, name : String) -> Bool {
+  self.names.contains(name)
+}
+
+///|
+/// The MoonBit type of a field or a root.
+fn type_doc(inference : Inference, ty : Ty) -> Doc {
+  match ty {
+    Bool => Text("Bool")
+    Int32 => Text("Int32")
+    Int64 => Text("Int64")
+    Double => Text("Double")
+    String => Text("String")
+    Json(_) => Text("Json")
+    Record(index) => Text(inference.records[index].name)
+    Array(item) => Group("Array[", [type_doc(inference, item)], "]")
+    Nullable(inner) => optional_doc(type_doc(inference, inner))
+  }
+}
+
+///|
+/// `T?` for the type `T`.
+fn optional_doc(doc : Doc) -> Doc {
+  match doc {
+    Text(text) => Text(text + "?")
+    Group(open, items, close) => Group(open, items, close + "?")
+    Header(open, items, close, ignored) =>
+      Header(open, items, close + "?", ignored)
+  }
+}
+
+///|
+/// An expression of type `(Json, @json.DecodeContext) -> T raise ...` that
+/// decodes a value of the type.
+fn reader_doc(ty : Ty, uses : Uses) -> Doc {
+  let leaf = (name : String) => {
+    uses.use_(name)
+    Text("\{name}()")
+  }
+  match ty {
+    Bool => leaf("read_bool")
+    Int32 => leaf("read_int32")
+    Int64 => {
+      uses.use_("parse_int64_literal")
+      leaf("read_int64")
+    }
+    Double => leaf("read_double")
+    String => leaf("read_string")
+    Json(_) => leaf("read_json")
+    Record(_) => leaf("read_value")
+    Array(item) => {
+      uses.use_("read_array")
+      Group("read_array(", [reader_doc(item, uses)], ")")
+    }
+    Nullable(inner) => {
+      uses.use_("read_nullable")
+      Group("read_nullable(", [reader_doc(inner, uses)], ")")
+    }
+  }
+}
+
+///|
+/// An expression of type `(T) -> Json` that encodes a value of the type.
+fn writer_doc(ty : Ty, uses : Uses) -> Doc {
+  let leaf = (name : String) => {
+    uses.use_(name)
+    Text("\{name}()")
+  }
+  match ty {
+    Bool => leaf("write_bool")
+    Int32 => leaf("write_int32")
+    Int64 => leaf("write_int64")
+    Double => leaf("write_double")
+    String => leaf("write_string")
+    Json(_) => leaf("write_json")
+    Record(_) => leaf("write_value")
+    Array(item) => {
+      uses.use_("write_array")
+      Group("write_array(", [writer_doc(item, uses)], ")")
+    }
+    Nullable(inner) => {
+      uses.use_("write_nullable")
+      Group("write_nullable(", [writer_doc(inner, uses)], ")")
+    }
+  }
+}
+
+///|
+fn impl_header(trait_ : String, name : String, params : Array[String]) -> Doc {
+  let call = if trait_ == "FromJson" { "from_json" } else { "to_json" }
+  Header(
+    "pub impl @json.\{trait_} for \{name} with fn \{call}(",
+    params.map(param => Text(param)),
+    ") {",
+    2,
+  )
+}
+
+///|
+/// Where a record was found, for its doc comment.
+fn found_at(patterns : Array[String]) -> String {
+  let shown = patterns[:patterns.length().min(3)].map(pattern => {
+    display_pattern(pattern)
+  })
+  let more = patterns.length() - shown.length()
+  if more > 0 {
+    shown.push(if more == 1 { "1 more place" } else { "\{more} more places" })
+  }
+  join_words(shown, "and")
+}
+
+///|
+fn Inference::write_record(
+  self : Inference,
+  out : StringBuilder,
+  index : Int32,
+  unknown_keys : UnknownKeys,
+  uses : Uses,
+) -> Unit {
+  let record = self.records[index]
+  let name = record.name
+  // The struct.
+  out.write_string("///|\n")
+  if record.root is None {
+    out.write_string("/// Found at \{found_at(record.patterns)}.\n")
+  }
+  out.write_string("#derive(Eq, Debug)\n")
+  out.write_string("pub(all) struct \{name} {\n")
+  for field in record.fields {
+    if field.name != field.key {
+      out.write_string("  /// JSON key \{quote(field.key)}.\n")
+    }
+    match (field.optional, field.ty) {
+      (true, Nullable(_)) =>
+        out.write_string(
+          "  /// `None` when the key is missing, `Some(None)` when it is null.\n",
+        )
+      (true, _) => out.write_string("  /// `None` when the key is missing.\n")
+      (false, Nullable(_)) =>
+        out.write_string("  /// `None` when the value is null.\n")
+      (false, _) => ()
+    }
+    if field.ty is Json(reason) {
+      out.write_string("  /// Json: \{reason}.\n")
+    }
+    let ty = type_doc(self, field.ty)
+    write_line(
+      out,
+      2,
+      "\{field.name} : ",
+      if field.optional {
+        optional_doc(ty)
+      } else {
+        ty
+      },
+    )
+  }
+  if unknown_keys == Keep {
+    out.write_string(
+      "  /// Keys that no sample had, with their values. A key that is also a\n",
+    )
+    out.write_string("  /// field above is left out when encoding.\n")
+    out.write_string("  \{record.extra_name} : Map[String, Json]\n")
+  }
+  out.write_string("}\n\n")
+  // Decoding.
+  uses.use_("ObjectReader")
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("FromJson", name, ["json", "path"]))
+  out.write_string("  let fields = ObjectReader::new(json, path)\n")
+  let inits = record.fields.map(field => {
+    let call = if field.optional { "optional" } else { "required" }
+    uses.use_("ObjectReader::\{call}")
+    (
+      field.name,
+      Group(
+        "fields.\{call}(",
+        [Text(string_literal(field.key)), reader_doc(field.ty, uses)],
+        ")",
+      ),
+    )
+  })
+  match unknown_keys {
+    Keep => {
+      uses.use_("ObjectReader::rest")
+      inits.push((record.extra_name, Text("fields.rest()")))
+      write_struct_literal(out, 2, "", inits)
+    }
+    Reject => {
+      uses.use_("ObjectReader::end")
+      write_struct_literal(out, 2, "let value = \{name}::", inits)
+      out.write_string("  fields.end()\n")
+      out.write_string("  value\n")
+    }
+  }
+  out.write_string("}\n\n")
+  // Encoding.
+  uses.use_("ObjectWriter")
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("ToJson", name, ["self"]))
+  out.write_string("  let object = ObjectWriter::new()\n")
+  for field in record.fields {
+    let call = if field.optional { "optional" } else { "required" }
+    uses.use_("ObjectWriter::\{call}")
+    write_line(
+      out,
+      2,
+      "",
+      Group(
+        "object.\{call}(",
+        [
+          Text(string_literal(field.key)),
+          Text("self.\{field.name}"),
+          writer_doc(field.ty, uses),
+        ],
+        ")",
+      ),
+    )
+  }
+  if unknown_keys == Keep {
+    uses.use_("ObjectWriter::rest")
+    out.write_string("  object.rest(self.\{record.extra_name})\n")
+  }
+  out.write_string("  object.to_json()\n")
+  out.write_string("}\n")
+}
+
+///|
+/// A root whose samples are not objects becomes a tuple struct around the
+/// type of its samples.
+fn Inference::write_wrapper(
+  self : Inference,
+  out : StringBuilder,
+  name : String,
+  ty : Ty,
+  uses : Uses,
+) -> Unit {
+  out.write_string("///|\n")
+  out.write_string("#derive(Eq, Debug)\n")
+  write_line(
+    out,
+    0,
+    "",
+    Group("pub(all) struct \{name}(", [type_doc(self, ty)], ")"),
+  )
+  out.write_string("\n///|\n")
+  write_line(out, 0, "", impl_header("FromJson", name, ["json", "path"]))
+  let read = reader_doc(ty, uses).flat()
+  write_line(out, 2, "", Group("\{name}(", [Text("\{read}(json, path)")], ")"))
+  out.write_string("}\n\n///|\n")
+  write_line(out, 0, "", impl_header("ToJson", name, ["self"]))
+  let write = writer_doc(ty, uses).flat()
+  out.write_string("  \{write}(self.0)\n")
+  out.write_string("}\n")
+}
+
+///|
+/// The whole generated file.
+fn Inference::write_code(
+  self : Inference,
+  roots : Array[(String, Ty)],
+  unknown_keys : UnknownKeys,
+) -> String {
+  let out = StringBuilder()
+  out.write_string("// Code generated by json2mbt. DO NOT EDIT.\n")
+  out.write_string(
+    "// Run json2mbt again on the samples instead of changing this file.\n",
+  )
+  let uses = { names: Set([]), }
+  let written : Set[Int32] = Set([])
+  // Roots first, then every struct in the order it was named.
+  for root in roots {
+    out.write_char('\n')
+    match root.1 {
+      Record(index) => {
+        self.write_record(out, index, unknown_keys, uses)
+        written.insert(index)
+      }
+      ty => self.write_wrapper(out, root.0, ty, uses)
+    }
+  }
+  for index in self.naming_order() {
+    if !written.contains(index) {
+      out.write_char('\n')
+      self.write_record(out, index, unknown_keys, uses)
+      written.insert(index)
+    }
+  }
+  for helper in helpers {
+    if uses.has(helper.0) {
+      out.write_char('\n')
+      out.write_string(helper.1)
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// The records in the order of their names: the order of `name_records`.
+fn Inference::naming_order(self : Inference) -> Array[Int32] {
+  let order = []
+  for i, record in self.records {
+    if record.name != "" {
+      order.push(i)
+    }
+  }
+  order.sort_by_key(i => self.records[i].order)
+  order
+}

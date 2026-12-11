@@ -1,0 +1,13 @@
+_build/
+target/
+.mooncakes/
+.moonagent/
+.DS_Store
+__pycache__/
+
+# Not part of the library: the command line tool, the tools that check the
+# generated code, and the workspace that ties them together.
+/cmd/
+/tools/
+/moon.work
+/README.md

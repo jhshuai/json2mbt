@@ -1,0 +1,650 @@
+///|
+/// Generates code for one root named `Root` from the texts, labelled `s0`,
+/// `s1` and so on.
+fn generate_root(
+  texts : Array[String],
+  unknown_keys~ : @json2mbt.UnknownKeys = Keep,
+  integers~ : @json2mbt.Integers = Smallest,
+) -> @json2mbt.Generated raise @json2mbt.GenerateError {
+  let samples = texts.mapi((i, text) => @json2mbt.Sample::{
+    label: "s\{i}",
+    text,
+  })
+  @json2mbt.generate([{ name: "Root", samples, }], unknown_keys~, integers~)
+}
+
+///|
+/// The struct definitions of the code, without the implementations and the
+/// helpers: the part that shows which types were inferred.
+fn structs(code : String) -> String {
+  let out = StringBuilder()
+  let mut inside = false
+  for line in code.split("\n") {
+    if line.has_prefix("pub(all) struct") {
+      inside = true
+    }
+    if inside {
+      out.write_string(line.to_owned())
+      out.write_char('\n')
+    }
+    if inside && (line == "}" || line.has_suffix(")")) {
+      inside = false
+      out.write_char('\n')
+    }
+  }
+  out.to_string()
+}
+
+///|
+/// The diagnostics of a failed generation, one per line.
+fn errors_of(texts : Array[String]) -> String {
+  try generate_root(texts) catch {
+    GenerateError(found) => found.map(d => d.to_string()).join("\n")
+  } noraise {
+    _ => "no error"
+  }
+}
+
+///|
+fn warnings_of(texts : Array[String]) -> String raise {
+  generate_root(texts).warnings.map(d => d.to_string()).join("\n")
+}
+
+///|
+test "required, optional, nullable and both" {
+  let generated = generate_root([
+    (
+      #|{"id": 1, "name": "a", "note": null, "tag": "x", "both": 1}
+    ),
+    (
+      #|{"id": 2, "name": "b", "note": "n", "both": null}
+    ),
+    (
+      #|{"id": 3, "name": "c", "note": null}
+    ),
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  id : Int32
+      #|  name : String
+      #|  /// `None` when the value is null.
+      #|  note : String?
+      #|  /// `None` when the key is missing.
+      #|  tag : String?
+      #|  /// `None` when the key is missing, `Some(None)` when it is null.
+      #|  both : Int32??
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  inspect(generated.warnings.length(), content="0")
+}
+
+///|
+test "integer boundaries" {
+  let int32 = (text : String) => {
+    structs(generate_root(["{\"n\": \{text}}"]).code).contains("n : Int32")
+  }
+  let int64 = (text : String) => {
+    structs(generate_root(["{\"n\": \{text}}"]).code).contains("n : Int64")
+  }
+  assert_true(int32("2147483647"))
+  assert_true(int32("-2147483648"))
+  assert_true(int32("-0"))
+  assert_true(int64("2147483648"))
+  assert_true(int64("-2147483649"))
+  assert_true(int64("9007199254740993"))
+  assert_true(int64("9223372036854775807"))
+  assert_true(int64("-9223372036854775808"))
+  // Beyond Int64: kept as Json, with a warning, rather than rounded.
+  let beyond = generate_root(["{\"n\": 9223372036854775808}"])
+  assert_true(structs(beyond.code).contains("n : Json"))
+  inspect(
+    beyond.warnings.map(d => d.to_string()).join("\n"),
+    content="warning[integer-out-of-range] at /n: 9223372036854775808 in s0 at /n is beyond Int64; typed as Json, which keeps every digit",
+  )
+  // One sample beyond Int32 is enough for Int64.
+  assert_true(
+    structs(generate_root(["{\"n\": 1}", "{\"n\": 3000000000}"]).code).contains(
+      "n : Int64",
+    ),
+  )
+  // `AlwaysInt64` widens small integers too.
+  assert_true(
+    structs(generate_root(["{\"n\": 1}"], integers=AlwaysInt64).code).contains(
+      "n : Int64",
+    ),
+  )
+}
+
+///|
+test "fractions" {
+  let type_of = (text : String) => {
+    let code = structs(generate_root(["{\"n\": \{text}}"]).code)
+    let line = code.split("\n").find_first(line => line.has_prefix("  n : "))
+    line.unwrap().to_owned()
+  }
+  inspect(type_of("1.0"), content="  n : Double")
+  inspect(type_of("1e2"), content="  n : Double")
+  inspect(type_of("-0.5E-3"), content="  n : Double")
+  inspect(type_of("0.1"), content="  n : Double")
+  inspect(type_of("1.5e300"), content="  n : Double")
+  // More digits than a Double holds, or beyond its range.
+  inspect(type_of("0.10000000000000000001"), content="  n : Json")
+  inspect(type_of("1e400"), content="  n : Json")
+  inspect(type_of("-1e400"), content="  n : Json")
+  // Integers and fractions together give Double ...
+  inspect(
+    structs(generate_root(["{\"n\": 1}", "{\"n\": 2.5}"]).code).contains(
+      "n : Double",
+    ),
+    content="true",
+  )
+  // ... unless a Double cannot hold one of the integers.
+  let mixed = generate_root(["{\"n\": 9007199254740993}", "{\"n\": 2.5}"])
+  assert_true(structs(mixed.code).contains("n : Json"))
+  inspect(
+    mixed.warnings.map(d => d.to_string()).join("\n"),
+    content="warning[inexact-number] at /n: the numbers here have fractions, and a Double cannot hold the integer 9007199254740993 in s0 at /n exactly; typed as Json, which keeps every digit",
+  )
+}
+
+///|
+test "values without a single type fall back to Json with a warning" {
+  inspect(
+    warnings_of([
+      (
+        #|{"a": null, "b": [], "c": "x", "d": [1, "x", true]}
+      ),
+      (
+        #|{"a": null, "b": [], "c": 1, "d": []}
+      ),
+    ]),
+    content=(
+      #|warning[only-null] at /a: every value here is null, so its type is unknown; typed as Json
+      #|  hint: add a sample where it has a value
+      #|warning[only-empty-arrays] at /b: every array here is empty, so the type of its items is unknown; typed as Array[Json]
+      #|  hint: add a sample where it has items
+      #|warning[mixed-kinds] at /c: the value here is a number (once) or a string (once); typed as Json until json2mbt supports unions
+      #|warning[mixed-kinds] at /d/*: the value here is a boolean (once), a number (once) or a string (once); typed as Json until json2mbt supports unions
+    ),
+  )
+}
+
+///|
+test "arrays" {
+  let generated = generate_root([
+    (
+      #|{"matrix": [[1, 2], [3]], "maybe": [1, null], "people": [{"name": "a"}]}
+    ),
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  matrix : Array[Array[Int32]]
+      #|  maybe : Array[Int32?]
+      #|  people : Array[Person]
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct Person {
+      #|  name : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "a root that is not an object becomes a tuple struct" {
+  let generated = @json2mbt.generate([
+    {
+      name: "Issues",
+      samples: [
+        { label: "a", text: "[{\"id\": 1}, {\"id\": 2, \"x\": true}]", },
+      ],
+    },
+    { name: "Count", samples: [{ label: "b", text: "42", }], },
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Issues(Array[Issue])
+      #|
+      #|pub(all) struct Count(Int32)
+      #|
+      #|pub(all) struct Issue {
+      #|  id : Int32
+      #|  /// `None` when the key is missing.
+      #|  x : Bool?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "objects of the same shape share a struct" {
+  let generated = generate_root([
+    (
+      #|{"author": {"login": "a", "id": 1}, "reviewers": [{"id": 2, "login": "b"}], "bot": {"login": "c"}}
+    ),
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  author : Author
+      #|  reviewers : Array[Author]
+      #|  bot : Bot
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct Author {
+      #|  login : String
+      #|  id : Int32
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct Bot {
+      #|  login : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "keys that are not MoonBit names" {
+  let generated = generate_root([
+    (
+      #|{"type": 1, "404": 2, "htmlURL": 3, "foo_bar": 4, "fooBar": 5, "extra": 6, "名前": 7, "": 8, "a\"b\\c\n": 9, "self": 10}
+    ),
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  /// JSON key "type".
+      #|  type_ : Int32
+      #|  /// JSON key "404".
+      #|  _404 : Int32
+      #|  /// JSON key "htmlURL".
+      #|  html_url : Int32
+      #|  foo_bar : Int32
+      #|  /// JSON key "fooBar".
+      #|  foo_bar_2 : Int32
+      #|  extra : Int32
+      #|  /// JSON key "名前".
+      #|  field : Int32
+      #|  /// JSON key "".
+      #|  field_2 : Int32
+      #|  /// JSON key "a\"b\\c\n".
+      #|  a_b_c : Int32
+      #|  self : Int32
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra_2 : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  // The keys themselves are written exactly.
+  assert_true(
+    generated.code.contains(
+      (
+        #|fields.required("a\"b\\c\n", read_int32())
+      ),
+    ),
+  )
+  assert_true(
+    generated.code.contains("fields.required(\"名前\", read_int32())"),
+  )
+}
+
+///|
+test "struct names that are taken get the name of their parent" {
+  let generated = generate_root([
+    (
+      #|{"owner": {"id": 1}, "repo": {"owner": {"login": "x"}}, "string": {"a": 1}, "root": {"b": 2}}
+    ),
+  ])
+  inspect(
+    structs(generated.code)
+    .split("\n")
+    .filter(line => line.has_prefix("pub(all)"))
+    .map(line => line.to_owned())
+    .collect()
+    .join("\n"),
+    content=(
+      #|pub(all) struct Root {
+      #|pub(all) struct Owner {
+      #|pub(all) struct Repo {
+      #|pub(all) struct RepoOwner {
+      #|pub(all) struct RootString {
+      #|pub(all) struct RootRoot {
+    ),
+  )
+}
+
+///|
+test "rejecting unknown keys" {
+  let generated = generate_root(["{\"a\": 1}"], unknown_keys=Reject)
+  assert_false(generated.code.contains("extra"))
+  assert_true(generated.code.contains("  fields.end()\n"))
+  assert_true(generated.code.contains("fn ObjectReader::end"))
+  assert_false(generated.code.contains("fn ObjectReader::rest"))
+}
+
+///|
+test "only the helpers in use are written" {
+  let code = generate_root(["{\"a\": \"x\"}"]).code
+  assert_true(code.contains("fn read_string()"))
+  assert_false(code.contains("fn read_int32()"))
+  assert_false(code.contains("fn ObjectReader::optional"))
+  assert_false(code.contains("fn read_array"))
+  assert_false(code.contains("fn parse_int64_literal"))
+}
+
+///|
+test "output does not depend on anything but the input" {
+  let texts = [
+    (
+      #|{"b": [1, 2.5], "a": {"x": null, "y": [true]}, "c": "z"}
+    ),
+    "{\"a\": {\"x\": 1, \"y\": []}, \"c\": \"w\", \"d\": 9223372036854775807}",
+  ]
+  let first = generate_root(texts)
+  let second = generate_root(texts)
+  assert_eq(first.code, second.code)
+  assert_eq(first.tests, second.tests)
+}
+
+///|
+test "broken samples are rejected, every one of them" {
+  inspect(
+    errors_of([
+      (
+        #|{"id": 1,
+        #|  "id": 2}
+      ),
+      "[1, 2,]",
+      "{\"a\": tru}",
+      "",
+      "{\"a\": 1} x",
+    ]),
+    content=(
+      #|error[duplicate-key] s0:2:3: the key "id" appears twice in one object
+      #|  hint: keep one of them; readers of JSON disagree on which one counts, and a struct has room for one
+      #|error[invalid-json] s1:1:7: invalid character ']'
+      #|error[invalid-json] s2:1:10: invalid character '}'
+      #|error[invalid-json] s3: unexpected end of file
+      #|error[invalid-json] s4:1:10: invalid character 'x'
+    ),
+  )
+}
+
+///|
+test "nesting depth" {
+  let deep = (depth : Int32) => "[".repeat(depth) + "]".repeat(depth)
+  inspect(errors_of([deep(128)]), content="no error")
+  inspect(errors_of(["{\"a\": " + deep(127) + "}"]), content="no error")
+  inspect(
+    errors_of([deep(129), deep(100000)]),
+    content=(
+      #|error[too-deep] s0: arrays and objects are nested more than 128 levels deep
+      #|error[too-deep] s1: arrays and objects are nested more than 128 levels deep
+    ),
+  )
+}
+
+///|
+test "a byte order mark is not part of the value" {
+  let generated = generate_root(["\u{FEFF}{\"a\": 1}"])
+  assert_true(structs(generated.code).contains("a : Int32"))
+}
+
+///|
+test "root names" {
+  let errors = (names : Array[String]) => {
+    let roots = names.map(name => @json2mbt.Root::{
+      name,
+      samples: [{ label: "x", text: "1", }],
+    })
+    try @json2mbt.generate(roots) catch {
+      GenerateError(found) => found.map(d => d.to_string()).join("\n")
+    } noraise {
+      _ => "no error"
+    }
+  }
+  inspect(errors(["Issue", "Issue_2", "A1"]), content="no error")
+  inspect(
+    errors(["issue", "String", "A-B", "Issue", "Issue"]),
+    content=(
+      #|error[invalid-name]: "issue" cannot name a struct
+      #|  hint: use an uppercase ASCII letter, then ASCII letters, digits or underscores, and not the name of a builtin type such as String or Json
+      #|error[invalid-name]: "String" cannot name a struct
+      #|  hint: use an uppercase ASCII letter, then ASCII letters, digits or underscores, and not the name of a builtin type such as String or Json
+      #|error[invalid-name]: "A-B" cannot name a struct
+      #|  hint: use an uppercase ASCII letter, then ASCII letters, digits or underscores, and not the name of a builtin type such as String or Json
+      #|error[invalid-name]: two roots are named "Issue"
+      #|  hint: give every root a name of its own
+    ),
+  )
+  inspect(
+    try @json2mbt.generate([]) catch {
+      GenerateError(found) => found.map(d => d.to_string()).join("\n")
+    } noraise {
+      _ => "no error"
+    },
+    content=(
+      #|error[no-samples]: there is nothing to generate
+      #|  hint: give at least one sample
+    ),
+  )
+  inspect(@json2mbt.type_name_for("github-issue.v2"), content="GithubIssueV2")
+}
+
+///|
+test "the test file holds every sample" {
+  let generated = generate_root(["{\"a\": 1.50}", "{\"a\": 2}"])
+  inspect(
+    generated.tests.split("\n///|\n/// Decodes").next().unwrap(),
+    content=(
+      #|// Code generated by json2mbt. DO NOT EDIT.
+      #|// Every sample goes through the generated code and must come back unchanged.
+      #|
+      #|///|
+      #|test "Root: s0" {
+      #|  let text =
+      #|    #|{
+      #|    #|  "a": 1.50
+      #|    #|}
+      #|  let _ : Root = round_trip(text)
+      #|}
+      #|
+      #|///|
+      #|test "Root: s1" {
+      #|  let text =
+      #|    #|{
+      #|    #|  "a": 2
+      #|    #|}
+      #|  let _ : Root = round_trip(text)
+      #|}
+      #|
+    ),
+  )
+}
+
+///|
+test "a long sample is split into constants of the test file" {
+  // 10,003 lines once indented: moonc stops at about 16,380 lines in one
+  // definition, so the test file holds the sample in two parts.
+  let numbers = Array::makei(10001, i => i.to_string())
+  let tests = generate_root(["[" + numbers.join(", ") + "]"]).tests
+  assert_true(
+    tests.contains("let sample_1_part_1 : String =\n  #|[\n  #|  0,\n"),
+  )
+  assert_true(tests.contains("let sample_1_part_2 : String =\n  #|  9999,\n"))
+  assert_false(tests.contains("sample_1_part_3"))
+  inspect(
+    tests.split("///|\ntest ").collect()[1],
+    content=(
+      #|"Root: s0" {
+      #|  let text = StringBuilder()
+      #|  text.write_string(sample_1_part_1)
+      #|  text.write_char('\n')
+      #|  text.write_string(sample_1_part_2)
+      #|  let _ : Root = round_trip(text.to_string())
+      #|}
+      #|
+      #|///|
+      #|/// Decodes the JSON text as a `T`, encodes it again, and fails unless the
+      #|/// result is the same JSON value.
+      #|fn[T : @json.FromJson + @json.ToJson] round_trip(text : String) -> T raise {
+      #|  let before = @json.parse(text, preserve_number_repr=true)
+      #|  let value : T = @json.from_json(before)
+      #|  let after = @json.ToJson::to_json(value)
+      #|  if difference(before, after, "") is Some(pointer) {
+      #|    fail("the value at \"\{pointer}\" changed: \{after.stringify()}")
+      #|  }
+      #|  value
+      #|}
+      #|
+      #|///|
+      #|/// The first place where `after` differs from `before`: numbers are compared
+      #|/// by their exact decimal value, objects without regard to key order.
+      #|fn difference(before : Json, after : Json, pointer : String) -> String? {
+      #|  match (before, after) {
+      #|    (Null, Null) | (True, True) | (False, False) => None
+      #|    (Number(_), Number(_)) =>
+      #|      if exact_decimal(before.stringify()) == exact_decimal(after.stringify()) {
+      #|        None
+      #|      } else {
+      #|        Some(pointer)
+      #|      }
+      #|    (String(a), String(b)) => if a == b { None } else { Some(pointer) }
+      #|    (Array(a), Array(b)) => {
+      #|      if a.length() != b.length() {
+      #|        return Some(pointer)
+      #|      }
+      #|      for i, item in a {
+      #|        if difference(item, b[i], "\{pointer}/\{i}") is Some(found) {
+      #|          return Some(found)
+      #|        }
+      #|      }
+      #|      None
+      #|    }
+      #|    (Object(a), Object(b)) => {
+      #|      if a.length() != b.length() {
+      #|        return Some(pointer)
+      #|      }
+      #|      for key, value in a {
+      #|        guard b.get(key) is Some(other) else { return Some(pointer) }
+      #|        let token = key
+      #|          .replace_all(old="~", new="~0")
+      #|          .replace_all(old="/", new="~1")
+      #|        if difference(value, other, "\{pointer}/\{token}") is Some(found) {
+      #|          return Some(found)
+      #|        }
+      #|      }
+      #|      None
+      #|    }
+      #|    _ => Some(pointer)
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|/// A JSON number as its sign, its digits without leading or trailing zeros,
+      #|/// and the power of ten they are multiplied by.
+      #|fn exact_decimal(text : String) -> (Bool, String, Int64) {
+      #|  let digits = []
+      #|  let mut scale = 0L
+      #|  let mut in_fraction = false
+      #|  let mut in_exponent = false
+      #|  let mut exponent = 0L
+      #|  let mut exponent_sign = 1L
+      #|  for c in text {
+      #|    if in_exponent {
+      #|      match c {
+      #|        '-' => exponent_sign = -1L
+      #|        '+' => ()
+      #|        _ =>
+      #|          if exponent < 1000000000000000L {
+      #|            exponent = exponent * 10L + (c.to_int() - '0'.to_int()).to_int64()
+      #|          }
+      #|      }
+      #|    } else {
+      #|      match c {
+      #|        '-' => ()
+      #|        '.' => in_fraction = true
+      #|        'e' | 'E' => in_exponent = true
+      #|        _ => {
+      #|          digits.push(c)
+      #|          if in_fraction {
+      #|            scale = scale - 1L
+      #|          }
+      #|        }
+      #|      }
+      #|    }
+      #|  }
+      #|  let mut first = 0
+      #|  while first < digits.length() && digits[first] == '0' {
+      #|    first = first + 1
+      #|  }
+      #|  let mut last = digits.length()
+      #|  while last > first && digits[last - 1] == '0' {
+      #|    last = last - 1
+      #|    scale = scale + 1L
+      #|  }
+      #|  if first == last {
+      #|    return (false, "0", 0L)
+      #|  }
+      #|  (
+      #|    text.has_prefix("-"),
+      #|    String::from_array(digits[first:last]),
+      #|    scale + exponent_sign * exponent,
+      #|  )
+      #|}
+      #|
+    ),
+  )
+}
+
+///|
+test "a definition too long for moonc is refused" {
+  let keys = Array::makei(16001, i => "\"k\{i}\": \{i}")
+  inspect(
+    errors_of(["{" + keys.join(", ") + "}"]),
+    content=(
+      #|error[too-large]: a definition of the generated code would take 16008 lines, more than the 16000 that moonc is known to accept: pub(all) struct Root {
+      #|  hint: objects with this many distinct keys are not supported yet
+    ),
+  )
+}

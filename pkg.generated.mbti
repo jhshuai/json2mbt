@@ -1,0 +1,71 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jhshuai/json2mbt"
+
+import {
+  "moonbitlang/core/debug",
+}
+
+// Values
+pub fn generate(Array[Root], unknown_keys? : UnknownKeys, integers? : Integers) -> Generated raise GenerateError
+
+pub fn type_name_for(String) -> String
+
+// Errors
+pub(all) suberror GenerateError {
+  GenerateError(Array[Diagnostic])
+}
+pub impl Show for GenerateError
+
+// Types and methods
+#derive(Eq, @debug.Debug)
+pub(all) struct Diagnostic {
+  severity : Severity
+  code : String
+  sample : String
+  line : Int32
+  column : Int32
+  pointer : String
+  message : String
+  hint : String
+}
+pub fn Diagnostic::to_string(Self) -> String
+
+pub struct Generated {
+  code : String
+  tests : String
+  warnings : Array[Diagnostic]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Integers {
+  Smallest
+  AlwaysInt64
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Root {
+  name : String
+  samples : Array[Sample]
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) struct Sample {
+  label : String
+  text : String
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum Severity {
+  Error
+  Warning
+}
+
+#derive(Eq, @debug.Debug)
+pub(all) enum UnknownKeys {
+  Keep
+  Reject
+}
+
+// Type aliases
+
+// Traits
