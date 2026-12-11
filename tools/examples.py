@@ -53,8 +53,13 @@ def generate(command, example, directory):
     """Runs json2mbt for the example, writing into `directory`."""
     code = os.path.join(directory, example["code"])
     tests = os.path.join(directory, example["tests"])
+    # The command runs in the directory of the example, so that the samples
+    # keep their short names in the tests; files it names are taken from
+    # where this script runs.
+    program = [os.path.abspath(part) if os.path.exists(part) else part
+               for part in shlex.split(command)]
     result = subprocess.run(
-        shlex.split(command)
+        program
         + ["--name", example["name"], "-o", code, "--test", tests]
         + [path for path, _ in example["samples"]],
         cwd=os.path.join(ROOT, example["directory"]),
