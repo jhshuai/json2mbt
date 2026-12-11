@@ -1,0 +1,152 @@
+///|
+/// Runs the command on files held in memory. A path that is not there cannot
+/// be read.
+fn run_on(
+  arguments : Array[String],
+  files : Array[(String, String)],
+) -> Outcome {
+  run(arguments[:], path => {
+    for file in files {
+      if file.0 == path {
+        return Ok(@utf8.encode(file.1))
+      }
+    }
+    Err("no such file")
+  })
+}
+
+///|
+/// The first line of each struct of the code.
+fn structs_of(code : String) -> String {
+  code
+  .split("\n")
+  .filter(line => line.has_prefix("pub(all) struct"))
+  .map(line => line.to_owned())
+  .collect()
+  .join("\n")
+}
+
+///|
+test "help and argument errors" {
+  let help = run_on(["--help"], [])
+  inspect(help.status, content="0")
+  assert_eq(help.stdout, usage)
+  let none = run_on([], [])
+  inspect(none.status, content="2")
+  inspect(none.stderr.split("\n").next().unwrap(), content="error: no samples")
+  inspect(
+    run_on(["--yaml", "a.json"], []).stderr.split("\n").next().unwrap(),
+    content="error: unknown option --yaml",
+  )
+  inspect(
+    run_on(["a.json", "--name"], []).stderr.split("\n").next().unwrap(),
+    content="error: --name needs a value",
+  )
+  inspect(
+    run_on(["--name", "A", "a.json", "--name", "B"], []).stderr
+    .split("\n")
+    .next()
+    .unwrap(),
+    content="error: --name B has no samples after it",
+  )
+  let same = run_on(["-o", "t.mbt", "--test", "t.mbt", "a.json"], [])
+  inspect(same.status, content="2")
+  inspect(
+    same.stderr.split("\n").next().unwrap(),
+    content="error: the code and the test cannot go to the same file",
+  )
+}
+
+///|
+test "the type is named after the first file unless --name is given" {
+  let files = [
+    ("samples/github-issue.json", "{\"id\": 1}"),
+    ("b.json", "{\"id\": 2, \"x\": true}"),
+  ]
+  let outcome = run_on(["samples/github-issue.json", "b.json"], files)
+  inspect(outcome.status, content="0")
+  inspect(outcome.stderr, content="")
+  inspect(structs_of(outcome.stdout), content="pub(all) struct GithubIssue {")
+  inspect(
+    structs_of(
+      run_on(["--name", "Issue", "b.json", "--name", "Other", "b.json"], files).stdout,
+    ),
+    content=(
+      #|pub(all) struct Issue {
+      #|pub(all) struct Other {
+    ),
+  )
+}
+
+///|
+test "code and test go to files" {
+  let outcome = run_on(
+    [
+      "--reject-unknown-keys", "--int64", "-o", "out/types.mbt", "--test", "out/types_wbtest.mbt",
+      "a.json",
+    ],
+    [("a.json", "{\"n\": 1}")],
+  )
+  inspect(outcome.status, content="0")
+  inspect(outcome.stdout, content="")
+  inspect(
+    outcome.files.map(file => file.0).join(", "),
+    content=(
+      #|out/types.mbt, out/types_wbtest.mbt
+    ),
+  )
+  assert_true(outcome.files[0].1.contains("  n : Int64\n"))
+  assert_true(outcome.files[0].1.contains("fields.end()"))
+  assert_true(outcome.files[1].1.contains("test \"A: a.json\" {"))
+}
+
+///|
+test "every file that cannot be read is reported" {
+  let outcome = run_on(["missing.json", "latin1.json", "ok.json"], [
+    ("ok.json", "{}"),
+  ])
+  inspect(outcome.status, content="1")
+  inspect(outcome.files.length(), content="0")
+  inspect(outcome.stdout, content="")
+  // The UTF-8 check needs bytes that are not UTF-8, which a String cannot
+  // hold, so it gets a reader of its own.
+  let latin1 = run(["latin1.json"][:], _ => Ok(b"{\"caf\xe9\": 1}"))
+  inspect(
+    outcome.stderr.split("\n").next().unwrap() + "\n" + latin1.stderr,
+    content=(
+      #|error[cannot-read] missing.json: no such file
+      #|error[invalid-utf8] latin1.json: the file is not UTF-8
+      #|  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first
+      #|
+    ),
+  )
+}
+
+///|
+test "rejected samples and warnings go to stderr" {
+  let rejected = run_on(["a.json", "b.json"], [
+    ("a.json", "{\"a\": 1, \"a\": 2}"),
+    ("b.json", "[1,"),
+  ])
+  inspect(rejected.status, content="1")
+  inspect(rejected.stdout, content="")
+  inspect(
+    rejected.stderr,
+    content=(
+      #|error[duplicate-key] a.json:1:10: the key "a" appears twice in one object
+      #|  hint: keep one of them; readers of JSON disagree on which one counts, and a struct has room for one
+      #|error[invalid-json] b.json: unexpected end of file
+      #|
+    ),
+  )
+  let warned = run_on(["a.json"], [("a.json", "{\"a\": null}")])
+  inspect(warned.status, content="0")
+  inspect(
+    warned.stderr,
+    content=(
+      #|warning[only-null] at /a: every value here is null, so its type is unknown; typed as Json
+      #|  hint: add a sample where it has a value
+      #|
+    ),
+  )
+}
