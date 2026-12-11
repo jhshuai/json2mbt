@@ -26,6 +26,10 @@ let usage : String =
   #|                         any array index or key of a map, such as
   #|                         /items/*/scores. Objects whose keys all start with
   #|                         a digit are maps anyway. May be given more than once
+  #|  --tag POINTER          tell the objects at the place of POINTER apart by
+  #|                         the string at the key it ends with, such as
+  #|                         /events/*/type: they become an enum with a struct
+  #|                         for each string seen. May be given more than once
   #|  --help                 print this help
   #|
   #|Put the code and the test in a package of their own: they define private
@@ -84,6 +88,7 @@ fn run(
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
   let maps = []
+  let tags = []
   let mut i = 0
   let value_of = (option : String) => {
     if i + 1 >= arguments.length() {
@@ -115,6 +120,11 @@ fn run(
       "--map" =>
         match value_of(argument) {
           Ok(pointer) => maps.push(pointer)
+          Err(outcome) => return outcome
+        }
+      "--tag" =>
+        match value_of(argument) {
+          Ok(pointer) => tags.push(pointer)
           Err(outcome) => return outcome
         }
       "--reject-unknown-keys" => unknown_keys = Reject
@@ -175,7 +185,13 @@ fn run(
   if problems.to_string() != "" {
     return { stdout: "", stderr: problems.to_string(), files: [], status: 1, }
   }
-  let generated = @json2mbt.generate(roots, unknown_keys~, integers~, maps~) catch {
+  let generated = @json2mbt.generate(
+    roots,
+    unknown_keys~,
+    integers~,
+    maps~,
+    tags~,
+  ) catch {
     GenerateError(diagnostics) =>
       return { stdout: "", stderr: render(diagnostics), files: [], status: 1, }
   }

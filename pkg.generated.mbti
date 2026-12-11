@@ -6,7 +6,7 @@ import {
 }
 
 // Values
-pub fn generate(Array[Root], unknown_keys? : UnknownKeys, integers? : Integers, maps? : Array[String]) -> Generated raise GenerateError
+pub fn generate(Array[Root], unknown_keys? : UnknownKeys, integers? : Integers, maps? : Array[String], tags? : Array[String]) -> Generated raise GenerateError
 
 pub fn type_name_for(String) -> String
 

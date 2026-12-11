@@ -27,11 +27,17 @@ pub struct Generated {
 /// structs, given as JSON Pointers from the root of every root type, with
 /// `*` for any array index or key of a map, such as `/items/*/scores`. Objects
 /// whose keys all start with a digit are maps without being given.
+///
+/// `tags` are keys whose strings tell objects apart, given as JSON Pointers
+/// to the key, such as `/events/*/type`: the objects at `/events/*` become an
+/// enum with a variant and a struct for each string seen at `type`, and,
+/// unless unknown keys are rejected, a variant `Other(Json)` for the rest.
 pub fn generate(
   roots : Array[Root],
   unknown_keys~ : UnknownKeys = Keep,
   integers~ : Integers = Smallest,
   maps~ : Array[String] = [],
+  tags~ : Array[String] = [],
 ) -> Generated raise GenerateError {
   let errors = []
   let names : Set[String] = Set([])
@@ -73,6 +79,28 @@ pub fn generate(
       )
     }
   }
+  let tag_keys : Map[String, String] = Map([])
+  for pointer in tags {
+    match split_pointer(pointer) {
+      Some((place, key)) if !tag_keys.contains(place) => tag_keys[place] = key
+      Some((place, _)) =>
+        errors.push(
+          error_at(
+            "invalid-tag",
+            "two keys are given to tell apart the objects at \{display_pattern(place)}",
+            hint="give one key for each place",
+          ),
+        )
+      None =>
+        errors.push(
+          error_at(
+            "invalid-tag",
+            "\{quote(pointer)} is not a JSON Pointer to a key",
+            hint="give the key as a JSON Pointer from the root, with * for any array index or key of a map, such as /events/*/type",
+          ),
+        )
+    }
+  }
   // Parse everything first, so that every broken sample is reported at once.
   let parsed = roots.map(root => {
     let samples = []
@@ -87,15 +115,27 @@ pub fn generate(
   if errors.length() > 0 {
     raise GenerateError(errors)
   }
-  let inference = Inference::new(integers, maps~)
+  let inference = Inference::new(integers, unknown_keys~, maps~)
   let types = parsed.map(root => {
     let (name, samples) = root
-    let node = Node::new("")
+    let node = Node::new("", tag_keys)
     for sample in samples {
       node.add(sample.1, Top, sample.0)
     }
     (name, inference.resolve(node, root=name))
   })
+  errors.append(inference.errors)
+  for place, key in tag_keys {
+    if !inference.tags_found.contains(place) {
+      errors.push(
+        error_at(
+          "invalid-tag",
+          "\{quote(place + "/" + pointer_token(key))} is given to tell objects apart, but no object of the samples is at that place",
+          hint="give the key as a JSON Pointer from the root, with * for any array index or key of a map, such as /events/*/type",
+        ),
+      )
+    }
+  }
   for pattern, found in inference.maps {
     if !found {
       errors.push(
@@ -134,6 +174,18 @@ pub fn generate(
     )
   }
   { code, tests: write_tests(parsed), warnings: inference.warnings, }
+}
+
+///|
+/// A JSON Pointer to a key, such as `/events/*/type`, as the place of the
+/// object, `/events/*`, and the key, `type`.
+fn split_pointer(pointer : String) -> (String, String)? {
+  guard pointer.has_prefix("/") && pointer.rev_find("/") is Some(slash) else {
+    return None
+  }
+  let token = pointer.unsafe_substring(start=slash + 1, end=pointer.length())
+  let key = token.replace_all(old="~1", new="/").replace_all(old="~0", new="~")
+  Some((pointer.unsafe_substring(start=0, end=slash), key))
 }
 
 ///|

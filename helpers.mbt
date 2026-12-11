@@ -338,6 +338,41 @@ let helpers : Array[(String, String)] = [
     ),
   ),
   (
+    "tag_of",
+    (
+      #|///|
+      #|/// The string at the key that tells the variants of an enum apart.
+      #|fn tag_of(
+      #|  key : String,
+      #|) -> (Json, @json.DecodeContext) -> String raise @json.JsonDecodeError {
+      #|  (json, path) => {
+      #|    guard json is Object(object) && object.get(key) is Some(String(tag)) else {
+      #|      raise path.error("expected an object with a string \"\{key}\"")
+      #|    }
+      #|    tag
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
+    "read_tag",
+    (
+      #|///|
+      #|/// Checks the string at the key that tells the variants of an enum apart.
+      #|fn read_tag(
+      #|  tag : String,
+      #|) -> (Json, @json.DecodeContext) -> Unit raise @json.JsonDecodeError {
+      #|  (json, path) => {
+      #|    guard json is String(s) && s == tag else {
+      #|      raise path.error("expected \"\{tag}\"")
+      #|    }
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
     "write_bool",
     (
       #|///|

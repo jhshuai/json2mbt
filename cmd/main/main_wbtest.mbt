@@ -88,6 +88,30 @@ test "--map makes the objects at a place maps" {
 }
 
 ///|
+test "--tag tells objects apart by the string at a key" {
+  let files = [
+    (
+      "events.json", "[{\"type\": \"push\", \"size\": 1}, {\"type\": \"watch\", \"action\": \"started\"}]",
+    ),
+  ]
+  let outcome = run_on(["--tag", "/*/type", "events.json"], files)
+  inspect(outcome.status, content="0")
+  inspect(
+    structs_of(outcome.stdout),
+    content=(
+      #|pub(all) struct Events(Array[Event])
+      #|pub(all) struct PushEvent {
+      #|pub(all) struct WatchEvent {
+    ),
+  )
+  assert_true(outcome.stdout.contains("pub(all) enum Event {"))
+  inspect(
+    run_on(["events.json", "--tag"], files).stderr.split("\n").next().unwrap(),
+    content="error: --tag needs a value",
+  )
+}
+
+///|
 test "the type is named after the first file unless --name is given" {
   let files = [
     ("samples/github-issue.json", "{\"id\": 1}"),

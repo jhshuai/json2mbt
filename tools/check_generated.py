@@ -12,12 +12,15 @@ a scratch module, and then:
 A file that json2mbt rejects is listed with the reason; that is not a failure.
 Anything else is: json2mbt crashing, or code that fails one of the checks.
 
+Files named in CORPUS_OPTIONS below are checked once more with the options
+given there, such as `--tag` for the events of GitHub's API.
+
 --synthetic adds samples made for the edges of the generated code: keys,
 struct names, enum names and types just below and above the 80 columns where
 `moon fmt` breaks lines, keys that are keywords or hold characters that end a
-line of MoonBit source, places with every kind of value, maps, roots that are
-not objects, both options, and a sample longer than one definition of MoonBit
-may be.
+line of MoonBit source, places with every kind of value, maps, objects told
+apart by a key, roots that are not objects, the options, and a sample longer
+than one definition of MoonBit may be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
            [--synthetic] [--work DIR] [PATH...]
@@ -34,6 +37,16 @@ import shlex
 import shutil
 import subprocess
 import sys
+
+
+# Options of json2mbt for synthetic cases, by the name of the case.
+SYNTHETIC_OPTIONS = {}
+
+# Files of the corpus that are also checked with options, by file name: the
+# events of GitHub's API, told apart by their "type".
+CORPUS_OPTIONS = {
+    "github-events.json": ["--tag", "/*/type"],
+}
 
 
 def synthetic_samples(directory):
@@ -118,6 +131,34 @@ def synthetic_samples(directory):
         {("q" * n): {"1": {f"g{n}": n}} for n in range(5, 80)},
         {("q" * n): [n] for n in range(5, 80)},
     ]
+    # Objects told apart by a key: strings of every length and of characters
+    # that need escapes, keys whose `match` crosses 80 columns, and tagged
+    # enums inside each other, inside an enum by kind and at the root.
+    strings = ["k" * n for n in range(1, 91, 3)] + [
+        "a b", 'with "quotes"', "é" * 30, "line\u2028end", "Some", "None",
+        "other", "Other", "true", "", "1st", "sample", "sample_item", "kind",
+    ]
+    cases["tagged_strings"] = [
+        [{"kind": s, f"f{i}": i} for i, s in enumerate(strings)],
+    ]
+    SYNTHETIC_OPTIONS["tagged_strings"] = ["--tag", "/*/kind"]
+    long_keys = range(40, 91)
+    cases["tagged_keys"] = [
+        {("p" * n): [{("t" * n): "a", "x": n}, {("t" * n): "b", "y": [n]}]
+         for n in long_keys},
+    ]
+    SYNTHETIC_OPTIONS["tagged_keys"] = [
+        option for n in long_keys
+        for option in ("--tag", f"/{'p' * n}/*/{'t' * n}")
+    ]
+    cases["tagged_nested"] = [
+        {"type": "outer", "inner": {"k": "x", "a": 1}, "u": {"t": "one"}},
+        {"type": "outer", "inner": {"k": "y", "b": [2]}, "u": [1]},
+        {"type": "other_outer", "c": None},
+    ]
+    SYNTHETIC_OPTIONS["tagged_nested"] = [
+        "--tag", "/type", "--tag", "/inner/k", "--tag", "/u/t",
+    ]
     paths = []
     for name, samples in cases.items():
         for i, sample in enumerate(samples):
@@ -127,7 +168,7 @@ def synthetic_samples(directory):
             paths.append(path)
     # The same samples once more with the other options.
     for options in ("reject", "int64"):
-        for name in ("keys_nullable_optional", "struct_names"):
+        for name in ("keys_nullable_optional", "struct_names", "tagged_keys"):
             path = os.path.join(directory, f"{name}.{options}.json")
             shutil.copy(os.path.join(directory, f"{name}.0.json"), path)
             paths.append(path)
@@ -200,6 +241,15 @@ def main():
             files.append(path)
     if arguments.synthetic:
         files += synthetic_samples(os.path.join(work, "synthetic"))
+    options_of = {}
+    for path in list(files):
+        options = CORPUS_OPTIONS.get(os.path.basename(path))
+        if options:
+            copy = os.path.join(work, "options", os.path.basename(path)[:-5] + ".options.json")
+            os.makedirs(os.path.dirname(copy), exist_ok=True)
+            shutil.copy(path, copy)
+            files.append(copy)
+            options_of[copy] = options
 
     module = os.path.join(work, "module")
     os.makedirs(module)
@@ -215,6 +265,9 @@ def main():
             options.append("--reject-unknown-keys")
         if ".int64." in key or key.endswith(".int64.json"):
             options.append("--int64")
+        if arguments.synthetic:
+            options += SYNTHETIC_OPTIONS.get(os.path.basename(key).split(".")[0], [])
+        options += options_of.get(key, [])
         result = run(cli + options + [
             "--name", "Sample",
             "-o", os.path.join(package, "types.mbt"),

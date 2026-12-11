@@ -6,6 +6,7 @@ fn generate_root(
   unknown_keys~ : @json2mbt.UnknownKeys = Keep,
   integers~ : @json2mbt.Integers = Smallest,
   maps~ : Array[String] = [],
+  tags~ : Array[String] = [],
 ) -> @json2mbt.Generated raise @json2mbt.GenerateError {
   let samples = texts.mapi((i, text) => @json2mbt.Sample::{
     label: "s\{i}",
@@ -16,6 +17,7 @@ fn generate_root(
     unknown_keys~,
     integers~,
     maps~,
+    tags~,
   )
 }
 
@@ -378,6 +380,220 @@ test "objects whose keys are data become maps" {
       #|}
       #|
       #|
+    ),
+  )
+}
+
+///|
+test "objects told apart by a key become an enum with a struct each" {
+  let events =
+    #|{"events": [
+    #|  {"type": "push", "id": 1, "commits": [{"sha": "a1"}]},
+    #|  {"type": "watch", "id": 2, "action": "started"},
+    #|  {"type": "push", "id": 3, "commits": [], "forced": true}
+    #|]}
+  let generated = generate_root([events], tags=["/events/*/type"])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  events : Array[Event]
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum Event {
+      #|  /// "type" is "push".
+      #|  Push(PushEvent)
+      #|  /// "type" is "watch".
+      #|  Watch(WatchEvent)
+      #|  /// Any other string at "type": the object as it is.
+      #|  Other(Json)
+      #|}
+      #|
+      #|pub(all) struct PushEvent {
+      #|  id : Int32
+      #|  commits : Array[Commit]
+      #|  /// `None` when the key is missing.
+      #|  forced : Bool?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct Commit {
+      #|  sha : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct WatchEvent {
+      #|  id : Int32
+      #|  action : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  // The enum reads the string, and the struct checks it again and writes it.
+  let code = generated.code
+  let start = code.find("pub impl @json.FromJson for Event ").unwrap()
+  let end = code.find("\n///|\npub impl @json.ToJson for PushEvent").unwrap()
+  inspect(
+    code.unsafe_substring(start~, end~),
+    content=(
+      #|pub impl @json.FromJson for Event with fn from_json(json, path) {
+      #|  match tag_of("type")(json, path) {
+      #|    "push" => Push(read_value()(json, path))
+      #|    "watch" => Watch(read_value()(json, path))
+      #|    _ => Other(json)
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|pub impl @json.ToJson for Event with fn to_json(self) {
+      #|  match self {
+      #|    Push(value) => write_value()(value)
+      #|    Watch(value) => write_value()(value)
+      #|    Other(value) => value
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|/// Found at /events/*, where "type" is "push".
+      #|#derive(Eq, Debug)
+      #|pub(all) struct PushEvent {
+      #|  id : Int32
+      #|  commits : Array[Commit]
+      #|  /// `None` when the key is missing.
+      #|  forced : Bool?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|///|
+      #|pub impl @json.FromJson for PushEvent with fn from_json(json, path) {
+      #|  let fields = ObjectReader::new(json, path)
+      #|  fields.required("type", read_tag("push"))
+      #|  {
+      #|    id: fields.required("id", read_int32()),
+      #|    commits: fields.required("commits", read_array(read_value())),
+      #|    forced: fields.optional("forced", read_bool()),
+      #|    extra: fields.rest(),
+      #|  }
+      #|}
+      #|
+    ),
+  )
+  // With unknown keys rejected, so are unknown strings.
+  let strict = generate_root(
+    [events],
+    tags=["/events/*/type"],
+    unknown_keys=Reject,
+  )
+  assert_true(
+    strict.code.contains(
+      "    _ => raise path.error(\"unknown value of \\\"type\\\"\")\n",
+    ),
+  )
+  assert_false(strict.code.contains("Other"))
+}
+
+///|
+test "variants are named after their strings, and roots can be told apart" {
+  let generated = generate_root(
+    [
+      "{\"kind\": \"push\", \"a\": 1}", "{\"kind\": \"Push\", \"b\": 1}", "{\"kind\": \"Some\"}",
+      "{\"kind\": \"other\"}", "{\"kind\": \"\"}",
+    ],
+    tags=["/kind"],
+  )
+  let variants = generated.code
+    .split("\n")
+    .filter(line => {
+      line.has_prefix("  ") && line.has_suffix(")") && !line.contains(":")
+    })
+    .take(6)
+    .map(line => line.to_owned())
+    .collect()
+  inspect(
+    variants.join("\n"),
+    content=(
+      #|  Push(PushRoot)
+      #|  Push2(Push2Root)
+      #|  Some2(Some2Root)
+      #|  Other2(Other2Root)
+      #|  Object(ObjectRoot)
+      #|  Other(Json)
+    ),
+  )
+  // The structs of the variants are at one place, which is warned about once.
+  let nulls = generate_root(
+    ["{\"k\": \"a\", \"n\": null}", "{\"k\": \"b\", \"n\": null}"],
+    tags=["/k"],
+  )
+  inspect(
+    nulls.warnings.map(d => d.to_string()).join("\n"),
+    content=(
+      #|warning[only-null] at /n: every value here is null, so its type is unknown; typed as Json
+      #|  hint: add a sample where it has a value
+    ),
+  )
+  // A place with objects and other values is an enum by kind whose Object
+  // variant is told apart by the key.
+  let mixed = generate_root(["{\"v\": {\"t\": \"a\"}}", "{\"v\": \"s\"}"], tags=[
+    "/v/t",
+  ])
+  assert_true(mixed.code.contains("  Object(VObject)\n"))
+  assert_true(mixed.code.contains("pub(all) enum VObject {\n"))
+}
+
+///|
+test "places given to tell objects apart are checked" {
+  let errors = (texts : Array[String], tags : Array[String]) => {
+    try generate_root(texts, tags~) catch {
+      GenerateError(found) => found.map(d => d.to_string()).join("\n")
+    } noraise {
+      _ => "no error"
+    }
+  }
+  inspect(
+    errors(["{\"e\": [{\"type\": \"a\"}, {\"id\": 1}]}"], ["/e/*/type"]),
+    content=(
+      #|error[invalid-tag] s0 at /e/1: the objects here are told apart by "type", but this one has no string there
+      #|  hint: give a place where every object has a string at the key
+    ),
+  )
+  inspect(
+    errors(["{\"e\": 1}"], ["type", "/e/type", "/x/a", "/x/b"]),
+    content=(
+      #|error[invalid-tag]: "type" is not a JSON Pointer to a key
+      #|  hint: give the key as a JSON Pointer from the root, with * for any array index or key of a map, such as /events/*/type
+      #|error[invalid-tag]: two keys are given to tell apart the objects at /x
+      #|  hint: give one key for each place
+    ),
+  )
+  inspect(
+    errors(["{\"e\": 1}"], ["/e/type", "/a~1b/c~0d"]),
+    content=(
+      #|error[invalid-tag]: "/e/type" is given to tell objects apart, but no object of the samples is at that place
+      #|  hint: give the key as a JSON Pointer from the root, with * for any array index or key of a map, such as /events/*/type
+      #|error[invalid-tag]: "/a~1b/c~0d" is given to tell objects apart, but no object of the samples is at that place
+      #|  hint: give the key as a JSON Pointer from the root, with * for any array index or key of a map, such as /events/*/type
+    ),
+  )
+  // Objects told apart as the values of a map are not supported yet.
+  inspect(
+    errors(["{\"m\": {\"1\": {\"t\": \"a\"}}}"], ["/m/*/t"]),
+    content=(
+      #|error[invalid-tag] at /m/*: the objects here are told apart by a key in some places and not in others, which json2mbt cannot type
+      #|  hint: a place told apart with --tag cannot be the values of a map yet
     ),
   )
 }

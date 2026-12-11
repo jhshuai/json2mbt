@@ -94,6 +94,34 @@ fn Inference::round_trip(
       }
       Json::object(result)
     }
+    Tagged(index) => {
+      let tagged = self.tagged[index]
+      guard json is Object(object) &&
+        object.get(tagged.key) is Some(String(value)) else {
+        raise Mismatch(
+          path,
+          "expected an object with a string \{quote(tagged.key)}",
+        )
+      }
+      for variant in tagged.variants {
+        if variant.value == value {
+          return self.round_trip(
+            Record(variant.record),
+            json,
+            path,
+            unknown_keys,
+          )
+        }
+      }
+      if tagged.other {
+        json
+      } else {
+        raise Mismatch(
+          Key(path, tagged.key),
+          "unknown value of \{quote(tagged.key)}",
+        )
+      }
+    }
     Union(index) => {
       let variants = self.unions[index].variants
       let kind = kind_of(json)
@@ -114,6 +142,13 @@ fn Inference::round_trip(
       }
       let remaining = object.copy()
       let result : Map[String, Json] = Map([])
+      if self.records[index].tag is Some((key, value)) {
+        guard remaining.get(key) is Some(String(found)) && found == value else {
+          raise Mismatch(Key(path, key), "expected \{quote(value)}")
+        }
+        remaining.remove(key)
+        result[key] = Json::string(value)
+      }
       for field in self.records[index].fields {
         match remaining.get(field.key) {
           Some(value) => {

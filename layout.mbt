@@ -128,20 +128,46 @@ fn write_line(
 ///|
 /// Writes an arm of a `match`, `pattern => body`, at `indent`: on one line
 /// when it fits, else with the body on the next line, indented two more
-/// columns, and broken there if it still does not fit.
+/// columns, and broken there if it still does not fit. The ` =>` does not
+/// count; a pattern such as `Name(value)` that does not fit even so is broken
+/// like a group, and the body follows its `) =>`.
 fn write_arm(
   out : StringBuilder,
   indent : Int32,
-  pattern : String,
+  pattern : Doc,
   body : Doc,
 ) -> Unit {
-  let head = "\{pattern} => "
-  if indent + columns(head) + columns(body.flat()) <= line_width {
-    write_line(out, indent, head, body)
+  let head = pattern.flat()
+  if indent + columns(head) + columns(" => ") + columns(body.flat()) <=
+    line_width {
+    write_line(out, indent, "\{head} => ", body)
+  } else if indent + columns(head) <= line_width || !(pattern is Group(_)) {
+    write_spaces(out, indent)
+    out.write_string("\{head} =>\n")
+    write_line(out, indent + 2, "", body)
   } else {
     write_spaces(out, indent)
-    out.write_string("\{pattern} =>\n")
-    write_line(out, indent + 2, "", body)
+    pattern.write(out, indent, indent)
+    out.write_string(" => ")
+    body.write(out, indent + columns(") => "), indent)
+    out.write_char('\n')
+  }
+}
+
+///|
+/// Writes `match scrutinee {` at `indent`. When it does not fit, `match` is
+/// alone on its line and the scrutinee on the next, indented two more
+/// columns, where the ` {` after it does not count.
+fn write_match(out : StringBuilder, indent : Int32, scrutinee : Doc) -> Unit {
+  let flat = scrutinee.flat()
+  write_spaces(out, indent)
+  if indent + columns("match ") + columns(flat) + columns(" {") <= line_width {
+    out.write_string("match \{flat} {\n")
+  } else {
+    out.write_string("match\n")
+    write_spaces(out, indent + 2)
+    scrutinee.write(out, indent + 2, indent + 2)
+    out.write_string(" {\n")
   }
 }
 

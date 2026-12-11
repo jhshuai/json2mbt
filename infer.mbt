@@ -3,7 +3,8 @@
 // and for objects and arrays, the nodes of their contents. `Inference::resolve`
 // then turns the nodes into types: a struct, a map where the keys of objects
 // are data rather than names, an enum where there is more than one kind of
-// value, and `Json` with a warning where no type fits.
+// value or where a key tells objects apart, and `Json` with a warning where
+// no type fits.
 
 ///|
 /// A place in one sample, turned into a JSON Pointer only when a diagnostic
@@ -69,6 +70,11 @@ priv struct Example {
 /// JSON Pointer where `*` stands for any array index or key of a map.
 priv struct Node {
   pattern : String
+  /// The places whose objects are told apart by the string at a key, with
+  /// the key. Every node shares it, and looks up its own place when made.
+  tags : Map[String, String]
+  /// The key that tells the objects here apart, if this is such a place.
+  tag : String?
   mut values : Int32
   mut nulls : Int32
   mut bools : Int32
@@ -84,6 +90,15 @@ priv struct Node {
   mut objects : Int32
   fields : Array[FieldNode]
   field_index : Map[String, Int32]
+  /// Where `tag` is set: the objects by the string at the key, in the order
+  /// the strings were first seen. Their fields are not in `fields`.
+  variants : Array[(String, Node)]
+  variant_index : Map[String, Int32]
+  /// Where `tag` is set: an object without a string at the key.
+  mut untagged : Example?
+  /// Whether objects folded in by `absorb` were told apart differently from
+  /// the objects here, which json2mbt cannot type.
+  mut mixed_tags : Bool
 }
 
 ///|
@@ -94,9 +109,11 @@ priv struct FieldNode {
 }
 
 ///|
-fn Node::new(pattern : String) -> Node {
+fn Node::new(pattern : String, tags : Map[String, String]) -> Node {
   {
     pattern,
+    tags,
+    tag: tags.get(pattern),
     values: 0,
     nulls: 0,
     bools: 0,
@@ -112,6 +129,10 @@ fn Node::new(pattern : String) -> Node {
     objects: 0,
     fields: [],
     field_index: Map([]),
+    variants: [],
+    variant_index: Map([]),
+    untagged: None,
+    mixed_tags: false,
   }
 }
 
@@ -157,6 +178,20 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
     }
     Object(object) => {
       self.objects = self.objects + 1
+      if self.tag is Some(key) {
+        match object.get(key) {
+          Some(String(value)) => self.variant(value).add(json, path, label)
+          _ =>
+            if self.untagged is None {
+              self.untagged = Some({
+                sample: label,
+                pointer: path.pointer(),
+                text: "",
+              })
+            }
+        }
+        return
+      }
       for key, value in object {
         let field = self.field(key)
         field.present = field.present + 1
@@ -172,7 +207,7 @@ fn Node::items_node(self : Node) -> Node {
   match self.items {
     Some(node) => node
     None => {
-      let node = Node::new(self.pattern + "/*")
+      let node = Node::new(self.pattern + "/*", self.tags)
       self.items = Some(node)
       node
     }
@@ -187,12 +222,27 @@ fn Node::field(self : Node, key : String) -> FieldNode {
     None => {
       let field = {
         key,
-        node: Node::new(self.pattern + "/" + pointer_token(key)),
+        node: Node::new(self.pattern + "/" + pointer_token(key), self.tags),
         present: 0,
       }
       self.field_index[key] = self.fields.length()
       self.fields.push(field)
       field
+    }
+  }
+}
+
+///|
+/// The node of the objects here whose tag is `value`. It is at the same place
+/// but is not told apart again.
+fn Node::variant(self : Node, value : String) -> Node {
+  match self.variant_index.get(value) {
+    Some(i) => self.variants[i].1
+    None => {
+      let node = { ..Node::new(self.pattern, self.tags), tag: None, }
+      self.variant_index[value] = self.variants.length()
+      self.variants.push((value, node))
+      node
     }
   }
 }
@@ -228,6 +278,15 @@ fn Node::absorb(self : Node, other : Node) -> Unit {
     mine.present = mine.present + field.present
     mine.node.absorb(field.node)
   }
+  for variant in other.variants {
+    self.variant(variant.0).absorb(variant.1)
+  }
+  if self.untagged is None {
+    self.untagged = other.untagged
+  }
+  if (other.objects > 0 && self.tag != other.tag) || other.mixed_tags {
+    self.mixed_tags = true
+  }
 }
 
 ///|
@@ -251,6 +310,9 @@ priv enum Ty {
   /// An enum with a variant for each kind of value, by its index in
   /// `Inference::unions`.
   Union(Int32)
+  /// An enum with a variant for each string at the key that tells objects
+  /// apart, by its index in `Inference::tagged`.
+  Tagged(Int32)
 }
 
 ///|
@@ -320,6 +382,9 @@ priv struct Record {
   /// Whether this is the type of a root; such a struct is never merged with
   /// another, so that it keeps the name it was given.
   root : String?
+  /// For the objects of a variant of a tagged enum: the key that tells them
+  /// apart, which is not a field, and its string.
+  tag : (String, String)?
   mut name : String
   mut extra_name : String
 }
@@ -343,6 +408,27 @@ priv struct Variant {
 }
 
 ///|
+/// An enum to generate for objects told apart by the string at a key, such
+/// as `"type"`: a variant with a struct for each string seen, and `Other` for
+/// the rest unless unknown keys are rejected.
+priv struct TaggedUnion {
+  patterns : Array[String]
+  key : String
+  variants : Array[TagVariant]
+  other : Bool
+  root : String?
+  mut name : String
+}
+
+///|
+priv struct TagVariant {
+  value : String
+  /// The struct, by its index in `Inference::records`.
+  record : Int32
+  mut name : String
+}
+
+///|
 priv struct Field {
   key : String
   ty : Ty
@@ -354,8 +440,11 @@ priv struct Field {
 ///|
 priv struct Inference {
   integers : Integers
+  unknown_keys : UnknownKeys
   /// The places given as maps, and whether objects were found there.
   maps : Map[String, Bool]
+  /// The places told apart by a key where objects were found.
+  tags_found : Set[String]
   records : Array[Record]
   /// Records by the text of their fields, to give one struct to objects of the
   /// same shape.
@@ -363,23 +452,36 @@ priv struct Inference {
   unions : Array[Union]
   /// Unions by the text of their variants, likewise.
   union_by_signature : Map[String, Int32]
+  tagged : Array[TaggedUnion]
+  tagged_by_signature : Map[String, Int32]
   /// The records and unions in the order they were named, which is the order
   /// they are written in.
   named : Array[Ty]
   warnings : Array[Diagnostic]
+  /// Samples that cannot be typed as they were asked to be.
+  errors : Array[Diagnostic]
 }
 
 ///|
-fn Inference::new(integers : Integers, maps~ : Array[String] = []) -> Inference {
+fn Inference::new(
+  integers : Integers,
+  unknown_keys~ : UnknownKeys = Keep,
+  maps~ : Array[String] = [],
+) -> Inference {
   {
     integers,
+    unknown_keys,
     maps: Map::from_iter(maps.iter().map(pattern => (pattern, false))),
+    tags_found: Set([]),
     records: [],
     by_signature: Map([]),
     unions: [],
     union_by_signature: Map([]),
+    tagged: [],
+    tagged_by_signature: Map([]),
     named: [],
     warnings: [],
+    errors: [],
   }
 }
 
@@ -391,9 +493,16 @@ fn Inference::warn(
   message : String,
   hint~ : String = "",
 ) -> Unit {
-  self.warnings.push(
-    warning_at(code, message, hint~, pointer=display_pattern(pattern)),
+  let warning = warning_at(
+    code,
+    message,
+    hint~,
+    pointer=display_pattern(pattern),
   )
+  // The structs of a tagged enum are at one place, and may say the same.
+  if !self.warnings.contains(warning) {
+    self.warnings.push(warning)
+  }
 }
 
 ///|
@@ -463,11 +572,81 @@ fn Inference::resolve_kind(
     StringKind => String
     ArrayKind => Array(self.resolve_items(node))
     ObjectKind =>
-      if self.is_map(node) {
+      if node.mixed_tags {
+        self.tags_found.insert(node.pattern)
+        self.errors.push(
+          error_at(
+            "invalid-tag",
+            "the objects here are told apart by a key in some places and not in others, which json2mbt cannot type",
+            hint="a place told apart with --tag cannot be the values of a map yet",
+            pointer=display_pattern(node.pattern),
+          ),
+        )
+        Json("the objects here cannot be typed")
+      } else if node.tag is Some(key) {
+        self.resolve_tagged(node, key, root)
+      } else if self.is_map(node) {
         MapOf(self.resolve_values(node))
       } else {
         Record(self.resolve_record(node, root))
       }
+  }
+}
+
+///|
+/// An enum for the objects at `node`, told apart by the string at `key`.
+fn Inference::resolve_tagged(
+  self : Inference,
+  node : Node,
+  key : String,
+  root : String?,
+) -> Ty {
+  self.tags_found.insert(node.pattern)
+  if node.untagged is Some(example) {
+    self.errors.push(
+      error_at(
+        "invalid-tag",
+        "the objects here are told apart by \{quote(key)}, but this one has no string there",
+        hint="give a place where every object has a string at the key",
+        sample=example.sample,
+        pointer=example.pointer,
+      ),
+    )
+    return Json("the objects here cannot be typed")
+  }
+  let variants = node.variants.map(variant => {
+    value: variant.0,
+    record: self.resolve_record(variant.1, None, tag=(key, variant.0)),
+    name: "",
+  })
+  let other = self.unknown_keys == Keep
+  let signature = match root {
+    Some(name) => "root \{name}"
+    None => {
+      let parts = variants.map(variant => {
+        "\{quote(variant.value)}:\{variant.record}"
+      })
+      "\{quote(key)}{\{parts.join(",")}}\{other}"
+    }
+  }
+  match self.tagged_by_signature.get(signature) {
+    Some(index) => {
+      self.tagged[index].patterns.push(node.pattern)
+      Tagged(index)
+    }
+    None => {
+      let index = self.tagged.length()
+      self.tagged.push({
+        patterns: [node.pattern],
+        key,
+        variants,
+        other,
+        root,
+        name: "",
+      })
+      self.tagged_by_signature[signature] = index
+      Tagged(index)
+    }
   }
 }
 
@@ -490,7 +669,7 @@ fn Inference::is_map(self : Inference, node : Node) -> Bool {
 /// The type of the values of the maps seen at `node`: the values under every
 /// key, folded into one node.
 fn Inference::resolve_values(self : Inference, node : Node) -> Ty {
-  let values = Node::new(node.pattern + "/*")
+  let values = Node::new(node.pattern + "/*", node.tags)
   for field in node.fields {
     values.absorb(field.node)
   }
@@ -599,17 +778,26 @@ fn Inference::resolve_record(
   self : Inference,
   node : Node,
   root : String?,
+  tag? : (String, String),
 ) -> Int32 {
-  let fields = node.fields.map(field => {
-    key: field.key,
-    ty: self.resolve(field.node),
-    optional: field.present < node.objects,
-    name: "",
-  })
-  let signature = match root {
+  let fields = []
+  for field in node.fields {
+    if tag is Some((key, _)) && field.key == key {
+      continue
+    }
+    fields.push({
+      key: field.key,
+      ty: self.resolve(field.node),
+      optional: field.present < node.objects,
+      name: "",
+    })
+  }
+  let signature = match (root, tag) {
     // A root never merges with anything else.
-    Some(name) => "root \{name}"
-    None => record_signature(fields)
+    (Some(name), _) => "root \{name}"
+    (None, None) => record_signature(fields)
+    (None, Some((key, value))) =>
+      "tag \{quote(key)}=\{quote(value)} " + record_signature(fields)
   }
   match self.by_signature.get(signature) {
     Some(index) => {
@@ -622,6 +810,7 @@ fn Inference::resolve_record(
         patterns: [node.pattern],
         fields,
         root,
+        tag,
         name: "",
         extra_name: "",
       })
@@ -657,6 +846,7 @@ fn ty_signature(ty : Ty) -> String {
     MapOf(value) => "Map[\{ty_signature(value)}]"
     Record(index) => "Record[\{index}]"
     Union(index) => "Union[\{index}]"
+    Tagged(index) => "Tagged[\{index}]"
   }
 }
 

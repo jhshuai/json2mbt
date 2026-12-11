@@ -77,6 +77,10 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
                          any array index or key of a map, such as
                          /items/*/scores. Objects whose keys all start with
                          a digit are maps anyway. May be given more than once
+  --tag POINTER          tell the objects at the place of POINTER apart by
+                         the string at the key it ends with, such as
+                         /events/*/type: they become an enum with a struct
+                         for each string seen. May be given more than once
 ```
 
 Several `--name` groups make several types in one file, which share the
@@ -141,6 +145,7 @@ All samples of a type are read together, and every place in them (the root,
 | objects                                       | a struct, with a field per key    |
 | objects whose keys are data, such as ids      | `Map[String, T]` of the type of their values |
 | several kinds, such as numbers and strings    | an enum with a variant per kind   |
+| objects told apart by a key given with `--tag` | an enum with a struct per string at the key |
 | also `null`                                   | `T?`                              |
 | a key missing from some objects               | a field `T?`, or `T??` if it is also null |
 | only `null`, or only `[]`                     | `Json`, with a warning            |
@@ -200,6 +205,48 @@ where the samples have no object is an error, as it is likely a typo. Git Bash
 on Windows turns an argument such as `/rates` into a path of its own unless
 `MSYS_NO_PATHCONV=1` is set.
 
+Objects of several shapes at one place, told apart by the string at a key such
+as `"type"`, become an enum with a variant and a struct for each string, when
+the key is given with `--tag`. The events of GitHub's API in the corpus
+(`samples/github-events.json`) are an array of six types of event:
+
+```text
+$ json2mbt --tag '/*/type' github-events.json
+pub(all) struct GithubEvents(Array[GithubEvent])
+
+/// Found at /*, told apart by "type".
+pub(all) enum GithubEvent {
+  /// "type" is "PushEvent".
+  PushEvent(PushEvent)
+  /// "type" is "IssueCommentEvent".
+  IssueCommentEvent(IssueCommentEvent)
+  ...
+  /// Any other string at "type": the object as it is.
+  Other(Json)
+}
+
+pub impl @json.FromJson for GithubEvent with fn from_json(json, path) {
+  match tag_of("type")(json, path) {
+    "PushEvent" => PushEvent(read_value()(json, path))
+    "IssueCommentEvent" => IssueCommentEvent(read_value()(json, path))
+    ...
+    _ => Other(json)
+  }
+}
+```
+
+Each struct has the fields seen with its string, so `PushEvent` has a
+`payload : Payload` with the commits and `WatchEvent` a
+`payload : WatchEventPayload` with the action. The key is not a field: the
+decoder of the struct checks the string and the encoder writes it. An object
+with another string decodes as `Other` with the object as it is, or is an
+error with `--reject-unknown-keys`, which has no `Other`. A variant is named
+after its string, as a type would be, except that it never takes the name of
+a constructor of `Option`, `Result` or `Json`, nor `Other`; two strings that
+give one name, such as `push` and `Push`, are numbered. An object at the
+place without a string at the key is an error, as is a place where the
+samples have no object.
+
 Objects with the same keys and types, wherever they are, share one struct, and
 enums with the same variants share one enum.
 A struct is named after its key (`plan` gives `Plan`); the items of an array
@@ -242,6 +289,7 @@ sample, its line and column or the JSON Pointer of the place, and often a hint.
 | `too-deep`             | nesting deeper than 128 arrays and objects                 |
 | `invalid-name`         | a `--name` that cannot name a struct, or one given twice   |
 | `invalid-map`          | a `--map` place where the samples have no object           |
+| `invalid-tag`          | a `--tag` that is not a pointer to a key, a place where the samples have no object, an object there without a string at the key, or a place inside the values of a map |
 | `no-samples`           | a type without samples                                     |
 | `too-large`            | a definition would take more than 16,000 lines, near the limit of moonc |
 | `round-trip`           | a sample would not come back unchanged (a bug in json2mbt) |
@@ -298,7 +346,8 @@ test "samples that cannot be typed safely" {
 
 `generate` takes the roots, each a name and its samples, and the options
 `unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
-`AlwaysInt64`) and `maps` (the places of `--map`). It gives the code, the test file and the warnings, or raises
+`AlwaysInt64`), `maps` (the places of `--map`) and `tags` (the keys of
+`--tag`). It gives the code, the test file and the warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does.
 
@@ -310,6 +359,8 @@ Implemented, and tested on wasm, wasm-gc, js and native:
   nullable and optional fields, with `Json` and a warning where no type fits;
 - enums for places with several kinds of values, a variant per kind;
 - maps for objects whose keys all start with a digit, or at a place given;
+- enums for objects told apart by a key given, a struct per string, with
+  `Other` for the strings no sample had;
 - exact numbers: no type is chosen that would round a number of a sample;
 - one struct for objects of the same shape, and names that are valid,
   distinct and readable for any key;
@@ -319,8 +370,11 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 
 Not implemented yet:
 
-- enums told apart by a key such as `"type"`, for objects of several shapes at
-  one place, which now become one struct with a field per key seen;
+- finding a key that tells objects apart without `--tag`: objects of several
+  shapes at one place are otherwise one struct with a field per key seen;
+- telling apart objects that are the values of a map, or at places that the
+  types of json2mbt cannot name, such as the nested types of a tree of any
+  depth;
 - telling maps from structs by more than the first character of the keys:
   objects keyed by names, such as currencies, are maps only when given;
 - string formats such as dates, which stay `String`;
@@ -347,12 +401,13 @@ of many kinds, the largest about 600 KB. `--synthetic` adds samples made for
 the edges of the generated code: keys, struct names and enum names just below
 and above the 80 columns where `moon fmt` breaks lines, keys that are keywords
 or hold characters that end a line of MoonBit source (U+2028 and U+2029),
-places with every kind of value, maps, roots that are not objects, both
-options, and a sample longer than moonc accepts in one definition.
+places with every kind of value, maps, objects told apart by a key, roots that
+are not objects, the options, and a sample longer than moonc accepts in one
+definition. `samples/github-events.json` is also checked with `--tag /*/type`.
 
 CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
-accepts all 220 files, and the code for every one of them, and for the 26
-synthetic roots, passes the three checks. 28 of the files have places with
+accepts all 220 files, and the code for every one of them, for the events with
+`--tag`, and for the 31 synthetic roots, passes the three checks. 28 of the files have places with
 several kinds of values, which give 165 enums, and 17 have maps, such as the
 responses of OpenAPI descriptions, keyed by HTTP status codes.
 

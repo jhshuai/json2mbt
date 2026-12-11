@@ -240,6 +240,7 @@ fn Inference::name_records(
     match ty {
       Record(index) => self.name_record(index, name, taken)
       Union(index) => self.name_union(index, name, name, taken)
+      Tagged(index) => self.name_tagged(index, name, taken)
       // The root is a tuple struct around this type. Items of an array and
       // values of a map are named after the root; anything else gets `Value`
       // after its name.
@@ -264,8 +265,8 @@ fn Inference::name_record(
 ///|
 /// Names a union and the types in its variants: the items of its arrays and
 /// the values of its maps as those of any array or map at the place, and its
-/// struct after the place with `Object` added, as the union has the name of
-/// the place.
+/// struct or tagged enum after the place with `Object` added, as the union
+/// has the name of the place.
 fn Inference::name_union(
   self : Inference,
   index : Int32,
@@ -276,7 +277,7 @@ fn Inference::name_union(
   self.unions[index].name = name
   self.named.push(Union(index))
   for variant in self.unions[index].variants {
-    let variant_seed = if variant.ty is Record(_) {
+    let variant_seed = if variant.ty is (Record(_) | Tagged(_)) {
       seed + "_object"
     } else {
       seed
@@ -310,7 +311,55 @@ fn Inference::name_ty(
         taken.insert(name)
         self.name_union(index, name, seed, taken)
       }
+    Tagged(index) =>
+      if self.tagged[index].name == "" {
+        let name = distinct_type_name(type_name(seed), parent, taken)
+        taken.insert(name)
+        self.name_tagged(index, name, taken)
+      }
     Bool | Int32 | Int64 | Double | String | Json(_) => ()
+  }
+}
+
+///|
+/// Names that a variant of a tagged enum cannot take: they would hide the
+/// constructors of `Option`, `Result` and `Json` in the package, or `Other`.
+let reserved_constructors : Array[String] = [
+  "None", "Some", "Ok", "Err", "Null", "True", "False", "Other",
+]
+
+///|
+/// Names a tagged enum, its variants after their strings, and the struct of
+/// each variant after the variant and the last word of the enum: `push` in
+/// `Event` gives the variant `Push` and the struct `PushEvent`, and so does
+/// `PushEvent` in `GithubEvent`.
+fn Inference::name_tagged(
+  self : Inference,
+  index : Int32,
+  name : String,
+  taken : Set[String],
+) -> Unit {
+  let tagged = self.tagged[index]
+  tagged.name = name
+  self.named.push(Tagged(index))
+  let used : Set[String] = Set::from_iter(reserved_constructors.iter())
+  for variant in tagged.variants {
+    let variant_name = distinct_type_name(type_name(variant.value), "", used)
+    used.insert(variant_name)
+    variant.name = variant_name
+  }
+  let last_word = type_name(words(name).last().unwrap_or(name))
+  for variant in tagged.variants {
+    if self.records[variant.record].name == "" {
+      let seed = if variant.name.has_suffix(last_word) {
+        variant.name
+      } else {
+        variant.name + last_word
+      }
+      let struct_name = distinct_type_name(seed, name, taken)
+      taken.insert(struct_name)
+      self.name_record(variant.record, struct_name, taken)
+    }
   }
 }
 

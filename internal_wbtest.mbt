@@ -157,7 +157,7 @@ test "layout of a call: the arguments break first, then the function" {
   )
   // A match arm moves its body to the next line before breaking it.
   let out = StringBuilder()
-  write_arm(out, 30, "Array(_)", Group("Array(", [call], ")"))
+  write_arm(out, 30, Text("Array(_)"), Group("Array(", [call], ")"))
   inspect(
     out.to_string(),
     content=(
@@ -181,6 +181,7 @@ test "the model of the generated code catches a type that does not fit" {
     patterns: [""],
     fields: [{ key: "a", ty: Array(Int32), optional: false, name: "a", }],
     root: Some("Root"),
+    tag: None,
     name: "Root",
     extra_name: "extra",
   })
@@ -233,6 +234,48 @@ test "the model of the generated code catches a type that does not fit" {
       #|]
     ),
   )
+  // A tagged enum reads the string at its key; an unknown string is kept
+  // only when there is a variant `Other`.
+  let variant = inference.records.length()
+  inference.records.push({
+    patterns: [""],
+    fields: [{ key: "x", ty: Int32, optional: false, name: "x", }],
+    root: None,
+    tag: Some(("type", "a")),
+    name: "A",
+    extra_name: "extra",
+  })
+  let tagged = inference.tagged.length()
+  inference.tagged.push({
+    patterns: [""],
+    key: "type",
+    variants: [{ value: "a", record: variant, name: "A", }],
+    other: false,
+    root: Some("Root"),
+    name: "Root",
+  })
+  let check = (text : String) => {
+    inference
+    .verify(Tagged(tagged), @json.parse(text), "s", Keep)
+    .map(d => d.pointer + ": " + d.message)
+  }
+  assert_true(check("{\"type\": \"a\", \"x\": 1}") is None)
+  debug_inspect(
+    [
+      check("{\"type\": \"b\"}"),
+      check("{\"x\": 1}"),
+      check("{\"type\": \"a\"}"),
+    ],
+    content=(
+      #|[
+      #|  Some("/type: the generated code would not decode this value: unknown value of \"type\""),
+      #|  Some(": the generated code would not decode this value: expected an object with a string \"type\""),
+      #|  Some(": the generated code would not decode this value: missing key \"x\""),
+      #|]
+    ),
+  )
+  inference.tagged[tagged] = { ..inference.tagged[tagged], other: true, }
+  assert_true(check("{\"type\": \"b\", \"y\": [1]}") is None)
   // Any key goes into a map, also when unknown keys are rejected.
   assert_true(
     inference.verify(

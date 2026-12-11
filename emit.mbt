@@ -1,6 +1,7 @@
 // Writes the generated MoonBit code: one struct per record and one enum per
-// union, with their FromJson and ToJson implementations, one tuple struct per
-// root that is neither, and the private helpers that the implementations use.
+// union and tagged union, with their FromJson and ToJson implementations, one
+// tuple struct per root that is none of them, and the private helpers that the
+// implementations use.
 
 ///|
 /// Which helpers the generated code calls, so that only those are written:
@@ -31,6 +32,7 @@ fn type_doc(inference : Inference, ty : Ty) -> Doc {
     Json(_) => Text("Json")
     Record(index) => Text(inference.records[index].name)
     Union(index) => Text(inference.unions[index].name)
+    Tagged(index) => Text(inference.tagged[index].name)
     Array(item) => Group("Array[", [type_doc(inference, item)], "]")
     MapOf(value) =>
       Group("Map[", [Text("String"), type_doc(inference, value)], "]")
@@ -69,7 +71,7 @@ fn reader_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("read_double")
     String => leaf("read_string")
     Json(_) => leaf("read_json")
-    Record(_) | Union(_) => leaf("read_value")
+    Record(_) | Union(_) | Tagged(_) => leaf("read_value")
     Array(item) => {
       uses.use_("read_array")
       Group("read_array(", [reader_doc(item, uses)], ")")
@@ -99,7 +101,7 @@ fn writer_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("write_double")
     String => leaf("write_string")
     Json(_) => leaf("write_json")
-    Record(_) | Union(_) => leaf("write_value")
+    Record(_) | Union(_) | Tagged(_) => leaf("write_value")
     Array(item) => {
       uses.use_("write_array")
       Group("write_array(", [writer_doc(item, uses)], ")")
@@ -151,8 +153,14 @@ fn Inference::write_record(
   let name = record.name
   // The struct.
   out.write_string("///|\n")
-  if record.root is None {
-    out.write_string("/// Found at \{found_at(record.patterns)}.\n")
+  match (record.root, record.tag) {
+    (Some(_), _) => ()
+    (None, None) =>
+      out.write_string("/// Found at \{found_at(record.patterns)}.\n")
+    (None, Some((key, value))) =>
+      out.write_string(
+        "/// Found at \{found_at(record.patterns)}, where \{quote(key)} is \{quote(value)}.\n",
+      )
   }
   out.write_string("#derive(Eq, Debug)\n")
   out.write_string("pub(all) struct \{name} {\n")
@@ -198,6 +206,24 @@ fn Inference::write_record(
   out.write_string("///|\n")
   write_line(out, 0, "", impl_header("FromJson", name, ["json", "path"]))
   out.write_string("  let fields = ObjectReader::new(json, path)\n")
+  if record.tag is Some((key, value)) {
+    // The key that tells the variants apart is not a field.
+    uses.use_("ObjectReader::required")
+    uses.use_("read_tag")
+    write_line(
+      out,
+      2,
+      "",
+      Group(
+        "fields.required(",
+        [
+          Text(string_literal(key)),
+          Group("read_tag(", [Text(string_literal(value))], ")"),
+        ],
+        ")",
+      ),
+    )
+  }
   let inits = record.fields.map(field => {
     let call = if field.optional { "optional" } else { "required" }
     uses.use_("ObjectReader::\{call}")
@@ -229,6 +255,24 @@ fn Inference::write_record(
   out.write_string("///|\n")
   write_line(out, 0, "", impl_header("ToJson", name, ["self"]))
   out.write_string("  let object = ObjectWriter::new()\n")
+  if record.tag is Some((key, value)) {
+    uses.use_("ObjectWriter::required")
+    uses.use_("write_string")
+    write_line(
+      out,
+      2,
+      "",
+      Group(
+        "object.required(",
+        [
+          Text(string_literal(key)),
+          Text(string_literal(value)),
+          Text("write_string()"),
+        ],
+        ")",
+      ),
+    )
+  }
   for field in record.fields {
     let call = if field.optional { "optional" } else { "required" }
     uses.use_("ObjectWriter::\{call}")
@@ -294,7 +338,7 @@ fn Inference::write_union(
     write_arm(
       out,
       4,
-      variant.kind.pattern(),
+      Text(variant.kind.pattern()),
       Group("\{variant.kind.variant()}(", [read], ")"),
     )
   }
@@ -305,7 +349,7 @@ fn Inference::write_union(
   write_arm(
     out,
     4,
-    "_",
+    Text("_"),
     Group(
       "raise path.error(",
       [Text(string_literal("expected \{expected}"))],
@@ -322,9 +366,99 @@ fn Inference::write_union(
     write_arm(
       out,
       4,
-      "\{variant.kind.variant()}(value)",
+      Text("\{variant.kind.variant()}(value)"),
       Call(writer_doc(variant.ty, uses), "value"),
     )
+  }
+  out.write_string("  }\n")
+  out.write_string("}\n")
+}
+
+///|
+/// An enum for objects told apart by the string at a key. Decoding reads the
+/// string and decodes the struct of its variant, which checks the string
+/// again; encoding writes the struct, which writes the string.
+fn Inference::write_tagged(
+  self : Inference,
+  out : StringBuilder,
+  index : Int32,
+  uses : Uses,
+) -> Unit {
+  let tagged = self.tagged[index]
+  let name = tagged.name
+  let key = quote(tagged.key)
+  out.write_string("///|\n")
+  if tagged.root is None {
+    out.write_string(
+      "/// Found at \{found_at(tagged.patterns)}, told apart by \{key}.\n",
+    )
+  } else {
+    out.write_string("/// Told apart by \{key}.\n")
+  }
+  out.write_string("#derive(Eq, Debug)\n")
+  out.write_string("pub(all) enum \{name} {\n")
+  for variant in tagged.variants {
+    out.write_string("  /// \{key} is \{quote(variant.value)}.\n")
+    write_line(
+      out,
+      2,
+      "",
+      Group("\{variant.name}(", [Text(self.records[variant.record].name)], ")"),
+    )
+  }
+  if tagged.other {
+    out.write_string("  /// Any other string at \{key}: the object as it is.\n")
+    out.write_string("  Other(Json)\n")
+  }
+  out.write_string("}\n\n")
+  // Decoding.
+  uses.use_("tag_of")
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("FromJson", name, ["json", "path"]))
+  write_match(
+    out,
+    2,
+    Call(
+      Group("tag_of(", [Text(string_literal(tagged.key))], ")"),
+      "json, path",
+    ),
+  )
+  for variant in tagged.variants {
+    let read = Call(reader_doc(Record(variant.record), uses), "json, path")
+    write_arm(
+      out,
+      4,
+      Text(string_literal(variant.value)),
+      Group("\{variant.name}(", [read], ")"),
+    )
+  }
+  if tagged.other {
+    write_arm(out, 4, Text("_"), Text("Other(json)"))
+  } else {
+    let message = string_literal("unknown value of \{key}")
+    write_arm(
+      out,
+      4,
+      Text("_"),
+      Group("raise path.error(", [Text(message)], ")"),
+    )
+  }
+  out.write_string("  }\n")
+  out.write_string("}\n\n")
+  // Encoding.
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("ToJson", name, ["self"]))
+  out.write_string("  match self {\n")
+  for variant in tagged.variants {
+    write_arm(
+      out,
+      4,
+      Group("\{variant.name}(", [Text("value")], ")"),
+      Call(writer_doc(Record(variant.record), uses), "value"),
+    )
+  }
+  if tagged.other {
+    write_arm(out, 4, Text("Other(value)"), Text("value"))
   }
   out.write_string("  }\n")
   out.write_string("}\n")
@@ -384,13 +518,17 @@ fn Inference::write_code(
         self.write_union(out, index, uses)
         written.insert(self.unions[index].name)
       }
+      Tagged(index) => {
+        self.write_tagged(out, index, uses)
+        written.insert(self.tagged[index].name)
+      }
       _ => ()
     }
   }
   for root in roots {
     out.write_char('\n')
     match root.1 {
-      Record(_) | Union(_) => write(root.1)
+      Record(_) | Union(_) | Tagged(_) => write(root.1)
       ty => self.write_wrapper(out, root.0, ty, uses)
     }
   }
@@ -398,6 +536,7 @@ fn Inference::write_code(
     let name = match ty {
       Record(index) => self.records[index].name
       Union(index) => self.unions[index].name
+      Tagged(index) => self.tagged[index].name
       _ => continue
     }
     if !written.contains(name) {
