@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""Runs json2mbt on many samples and checks the code it writes.
+
+Every JSON file given (directories are searched) is one root. For each file
+that json2mbt accepts, the code and the round-trip test go into a package of
+a scratch module, and then:
+
+  - `moon fmt` must not change them,
+  - `moon check --deny-warn` must pass,
+  - `moon test` must pass: every sample decodes and encodes back unchanged.
+
+A file that json2mbt rejects is listed with the reason; that is not a failure.
+Anything else is: json2mbt crashing, or code that fails one of the checks.
+
+--synthetic adds samples made for the edges of the generated code: keys,
+struct names and types just below and above the 80 columns where `moon fmt`
+breaks lines, keys that are keywords or hold characters that end a line of
+MoonBit source, roots that are not objects, both options, and a sample longer
+than one definition of MoonBit may be.
+
+Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
+           [--synthetic] [--work DIR] [PATH...]
+
+COMMAND runs json2mbt, for example
+"_build/native/release/build/jhshuai/json2mbt-cli/main/main.exe" or
+"moonrun _build/wasm-gc/release/build/jhshuai/json2mbt-cli/main/main.wasm --".
+"""
+
+import argparse
+import json
+import os
+import shlex
+import shutil
+import subprocess
+import sys
+
+
+def synthetic_samples(directory):
+    """Writes samples whose generated lines cross 80 columns."""
+    os.makedirs(directory, exist_ok=True)
+    cases = {}
+    lengths = range(1, 91)
+    cases["keys_scalars"] = [
+        {("k" * n): kind for n in lengths}
+        for kind in ("x", 1)
+    ]
+    cases["keys_nullable_optional"] = [
+        {**{("n" * n): None for n in lengths}, **{("o" * n): 1.5 for n in lengths}},
+        {("n" * n): 3000000000 for n in lengths},
+    ]
+    cases["keys_deep_types"] = [
+        {("d" * n): [[[{"a": n}, None]]] for n in lengths},
+    ]
+    cases["struct_names"] = [
+        {("x" * n): {f"f{n}": n} for n in range(5, 70)},
+    ]
+    cases["struct_names_in_arrays"] = [
+        {("y" * n + "s"): [[{f"g{n}": [n, None]}]] for n in range(5, 70)},
+    ]
+    cases["unicode_keys"] = [
+        {("é" * n): n for n in range(1, 60)},
+    ]
+    cases["escaped_keys"] = [
+        {("\"\\\n" * n): n for n in range(1, 30)},
+    ]
+    # Keywords of MoonBit, words it reserves, and U+2028 and U+2029, which
+    # JSON allows in strings but which end a line of MoonBit source.
+    separators = "\u2028\u2029"
+    cases["reserved_and_separators"] = [
+        {
+            **{word: 1 for word in ("finally", "atomic", "asm", "enumview", "test",
+                                    "method", "self", "Self", "extra", "_")},
+            "key" + separators: "value" + separators,
+            separators: {"a" + separators: [separators]},
+        },
+    ]
+    paths = []
+    for name, samples in cases.items():
+        for i, sample in enumerate(samples):
+            path = os.path.join(directory, f"{name}.{i}.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(sample, f, ensure_ascii=False)
+            paths.append(path)
+    # The same samples once more with the other options.
+    for options in ("reject", "int64"):
+        for name in ("keys_nullable_optional", "struct_names"):
+            path = os.path.join(directory, f"{name}.{options}.json")
+            shutil.copy(os.path.join(directory, f"{name}.0.json"), path)
+            paths.append(path)
+    # Roots that are not objects.
+    for name, value in {
+        "root_array": [[{"a": 1}], [{"a": None}]],
+        "root_scalar": 1.25,
+        "root_long_tuple": [[[[{"some_rather_long_key_name_for_a_type": 1}]]]],
+        # More lines than one definition of the test file may hold.
+        "root_long_sample": [{"n": i, "s": "x" * (i % 7)} for i in range(5000)],
+    }.items():
+        path = os.path.join(directory, f"{name}.json")
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            json.dump(value, f)
+        paths.append(path)
+    return paths
+
+
+def groups_of(paths):
+    """The roots to generate: each file on its own, except that synthetic
+    files `name.0.json`, `name.1.json` are samples of one root."""
+    groups = {}
+    for path in paths:
+        base = os.path.basename(path)
+        parts = base.split(".")
+        if len(parts) == 3 and parts[1].isdigit():
+            key = os.path.join(os.path.dirname(path), parts[0])
+        else:
+            key = path
+        groups.setdefault(key, []).append(path)
+    return sorted(groups.items())
+
+
+def run(command, cwd=None):
+    return subprocess.run(
+        command, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
+        errors="replace",
+    )
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cli", required=True)
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--work", default="_build/check_generated")
+    parser.add_argument("paths", nargs="*")
+    arguments = parser.parse_args()
+
+    work = os.path.abspath(arguments.work)
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work)
+    files = []
+    for path in arguments.paths:
+        if os.path.isdir(path):
+            for root, _, names in os.walk(path):
+                files += [os.path.join(root, n) for n in names if n.endswith(".json")]
+        else:
+            files.append(path)
+    if arguments.synthetic:
+        files += synthetic_samples(os.path.join(work, "synthetic"))
+
+    module = os.path.join(work, "module")
+    os.makedirs(module)
+    with open(os.path.join(module, "moon.mod"), "w") as f:
+        f.write('name = "check/generated"\n\nversion = "0.0.1"\n')
+    cli = shlex.split(arguments.cli)
+    accepted, rejected, failures = [], [], []
+    for i, (key, paths) in enumerate(groups_of(files)):
+        package = os.path.join(module, f"p{i:03}")
+        os.makedirs(package)
+        options = []
+        if ".reject." in key or key.endswith(".reject.json"):
+            options.append("--reject-unknown-keys")
+        if ".int64." in key or key.endswith(".int64.json"):
+            options.append("--int64")
+        result = run(cli + options + [
+            "--name", "Sample",
+            "-o", os.path.join(package, "types.mbt"),
+            "--test", os.path.join(package, "types_wbtest.mbt"),
+        ] + paths)
+        label = os.path.relpath(key)
+        if result.returncode == 0:
+            with open(os.path.join(package, "moon.pkg"), "w") as f:
+                f.write('import {\n  "moonbitlang/core/json",\n}\n')
+            accepted.append((label, package))
+        elif result.returncode == 1 and result.stderr.startswith("error["):
+            shutil.rmtree(package)
+            codes = sorted({line.split("]")[0][6:] for line in result.stderr.splitlines()
+                            if line.startswith("error[")})
+            rejected.append((label, ", ".join(codes)))
+        else:
+            shutil.rmtree(package)
+            failures.append(f"{label}: json2mbt exited with {result.returncode}\n"
+                            f"{result.stdout}{result.stderr}")
+
+    # The code must be laid out as `moon fmt` lays it out.
+    before = {}
+    for _, package in accepted:
+        for name in ("types.mbt", "types_wbtest.mbt"):
+            path = os.path.join(package, name)
+            with open(path, encoding="utf-8") as f:
+                before[path] = f.read()
+    formatted = run(["moon", "fmt"], cwd=module)
+    if formatted.returncode != 0:
+        failures.append(f"moon fmt failed:\n{formatted.stdout}{formatted.stderr}")
+    for label, package in accepted:
+        for name in ("types.mbt", "types_wbtest.mbt"):
+            path = os.path.join(package, name)
+            with open(path, encoding="utf-8") as f:
+                if f.read() != before[path]:
+                    original = os.path.join(work, "unformatted",
+                                            os.path.basename(package), name)
+                    os.makedirs(os.path.dirname(original), exist_ok=True)
+                    with open(original, "w", encoding="utf-8", newline="\n") as out:
+                        out.write(before[path])
+                    failures.append(f"{label}: moon fmt changes {name}: "
+                                    f"diff {original} {path}")
+
+    if accepted:
+        checked = run(["moon", "check", "--deny-warn", "--target", arguments.target],
+                      cwd=module)
+        if checked.returncode != 0:
+            failures.append(f"moon check failed:\n{checked.stdout[-20000:]}"
+                            f"{checked.stderr[-20000:]}")
+        tested = run(["moon", "test", "--target", arguments.target], cwd=module)
+        if tested.returncode != 0:
+            failures.append(f"moon test failed:\n{tested.stdout[-20000:]}"
+                            f"{tested.stderr[-20000:]}")
+        else:
+            print(tested.stdout.strip().splitlines()[-1])
+
+    print(f"{len(accepted)} accepted, {len(rejected)} rejected, "
+          f"{len(failures)} failures")
+    for label, codes in rejected:
+        print(f"  rejected {label}: {codes}")
+    for failure in failures:
+        print(f"FAIL {failure}")
+        if os.environ.get("GITHUB_ACTIONS"):
+            # Annotations can be read without signing in, unlike the log.
+            text = failure[:4000].replace("%", "%25").replace("\r", "%0D")
+            print(f"::error title=check_generated::{text.replace(chr(10), '%0A')}")
+    sys.exit(1 if failures else 0)
+
+
+if __name__ == "__main__":
+    main()

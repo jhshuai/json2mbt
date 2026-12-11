@@ -96,3 +96,35 @@ jobs:
             fi
             grep -q '^error\[duplicate-key\] _build/cli/broken.json:1:11: ' $d/err.txt
           done
+
+  generated:
+    name: Generated code on ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [wasm, wasm-gc, js, native]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the registry index
+        run: moon update
+
+      - name: Build the command
+        run: |
+          moon build --target native --release cmd/main
+          echo "JSON2MBT=$PWD/_build/native/release/build/jhshuai/json2mbt-cli/main/main.exe" >> "$GITHUB_ENV"
+
+      - name: Fetch the JSON inputs of quicktype's tests
+        run: python3 tools/corpus.py "$RUNNER_TEMP/corpus"
+
+      - name: Code for the corpus and the synthetic samples is formatted, compiles and round-trips
+        run: |
+          python3 tools/check_generated.py --cli "$JSON2MBT" \
+            --target ${{ matrix.target }} --synthetic \
+            --work "$RUNNER_TEMP/generated" "$RUNNER_TEMP/corpus"

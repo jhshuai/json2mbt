@@ -237,6 +237,33 @@ Not implemented yet:
 - reading samples from the standard input, or several values from one file
   (JSON Lines).
 
+## How the generated code is checked
+
+Beyond the unit tests, `tools/check_generated.py` runs the command on many
+samples, puts the code and the test for each into a package of a scratch
+module, and requires that `moon fmt` changes nothing, that
+`moon check --deny-warn` passes, and that the round-trip tests pass:
+
+```text
+python3 tools/corpus.py corpus
+python3 tools/check_generated.py --target native --synthetic \
+  --cli _build/native/release/build/jhshuai/json2mbt-cli/main/main.exe corpus
+```
+
+`tools/corpus.py` fetches the 220 JSON files that quicktype uses in its tests
+(`test/inputs/json`), at a pinned commit, and checks each against the SHA-256 in
+`tools/quicktype-corpus.sha256`. They are mostly API responses and data sets
+of many kinds, the largest about 600 KB. `--synthetic` adds samples made for
+the edges of the generated code: keys and struct names just below and above
+the 80 columns where `moon fmt` breaks lines, keys that are keywords or hold
+characters that end a line of MoonBit source (U+2028 and U+2029), roots that
+are not objects, both options, and a sample longer than moonc accepts in one
+definition.
+
+CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
+accepts all 220 files, and the code for every one of them, and for the 16
+synthetic cases, passes the three checks.
+
 ## Development
 
 ```text
@@ -253,3 +280,8 @@ MoonBit 1.0.0-rc2. Native tests need a C compiler: on Windows, CI uses MSVC.
 
 Apache-2.0; see `LICENSE`. All code was written for this project; it reuses no
 code from elsewhere. The samples in the tests are written by hand.
+
+The JSON files that `tools/corpus.py` fetches come from the tests of
+[quicktype](https://github.com/glideapps/quicktype), commit `c39af7d3`, which
+is under the Apache License 2.0; quicktype collected them from many sources.
+They are used only to check json2mbt and are not part of this repository.
