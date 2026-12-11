@@ -420,8 +420,9 @@ fn distinct_field_name(candidate : String, used : Set[String]) -> String {
 ///|
 /// A struct name for a file name or any other text, as the command line tool
 /// names a root after its first sample: `github-issue` becomes `GithubIssue`.
-/// The result may still be the name of a builtin type, which `generate`
-/// rejects.
-pub fn type_name_for(text : String) -> String {
-  type_name(text)
+/// With `item`, it names one item of what the text names, as for a file of
+/// JSON Lines: `github-events` becomes `GithubEvent`. The result may still be
+/// the name of a builtin type, which `generate` rejects.
+pub fn type_name_for(text : String, item~ : Bool = false) -> String {
+  type_name(if item { item_seed(text) } else { text })
 }

@@ -19,8 +19,8 @@ given there, such as `--tag` for the events of GitHub's API.
 struct names, enum names and types just below and above the 80 columns where
 `moon fmt` breaks lines, keys that are keywords or hold characters that end a
 line of MoonBit source, places with every kind of value, maps, objects told
-apart by a key, roots that are not objects, the options, and a sample longer
-than one definition of MoonBit may be.
+apart by a key, roots that are not objects, files of JSON Lines, the options,
+and a sample longer than one definition of MoonBit may be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
            [--synthetic] [--work DIR] [PATH...]
@@ -194,6 +194,36 @@ def synthetic_samples(directory):
         path = os.path.join(directory, f"{name}.json")
         with open(path, "w", encoding="utf-8", newline="\n") as f:
             json.dump(value, f)
+        paths.append(path)
+    # Files of JSON Lines, each line a sample: with a byte order mark, CRLF
+    # and LF line ends and blank lines, events told apart by "type", and a
+    # value of another kind on each line.
+    events = []
+    for i in range(300):
+        kind = "abcde"[i % 5]
+        event = {"type": kind, "id": i * 7919 % 100003, "at": f"2026-12-{i % 28 + 1:02}"}
+        if kind == "a":
+            event["text"] = "é" * (i % 40) + 'with "quotes"' * (i % 3)
+        elif kind == "b":
+            event["items"] = [{"n": j, "v": None if j % 2 else j / 4} for j in range(i % 6)]
+        elif kind == "c":
+            event["big"] = 2 ** 53 + i
+        elif kind == "d" and i % 2:
+            event["optional"] = {"k": "v" * i}
+        events.append(event)
+    lines = {
+        "lines_events": [json.dumps(e, ensure_ascii=False) for e in events],
+        "lines_kinds": [json.dumps(v) for v in (1, "x", [True], {"a": 1}, None, 2.5)],
+    }
+    SYNTHETIC_OPTIONS["lines_events"] = ["--tag", "/type"]
+    for name, rows in lines.items():
+        path = os.path.join(directory, f"{name}.jsonl")
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("\ufeff")
+            for i, row in enumerate(rows):
+                f.write(row + ("\r\n" if i % 2 else "\n"))
+                if i % 7 == 3:
+                    f.write(" \t\n")
         paths.append(path)
     return paths
 

@@ -6,3 +6,12 @@ import {
 }
 
 pkgtype(kind: "executable")
+
+options(
+  "native-stub": [ "stdin_native.c" ],
+  targets: {
+    "stdin_native.mbt": [ "native" ],
+    "stdin_js.mbt": [ "js" ],
+    "stdin_moonrun.mbt": [ "wasm", "wasm-gc" ],
+  },
+)

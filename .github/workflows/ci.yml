@@ -95,6 +95,15 @@ jobs:
               exit 1
             fi
             grep -q '^error\[duplicate-key\] _build/cli/broken.json:1:11: ' $d/err.txt
+            # JSON Lines on standard input, with CRLF and a blank line. Git
+            # Bash on Windows would turn /kind into a path without
+            # MSYS_NO_PATHCONV.
+            printf '{"id": 1, "kind": "push"}\r\n\r\n{"id": 2, "kind": "watch", "by": "x"}\n' |
+              MSYS_NO_PATHCONV=1 moon run cmd/main --target $target -- \
+                --lines --name Event --tag /kind --test $d/event_wbtest.mbt - > $d/event.txt 2>&1
+            grep -q '^pub(all) enum Event {' $d/event.txt
+            grep -q '^  Watch(WatchEvent)$' $d/event.txt
+            grep -q '^test "Event: <stdin>:3" {' $d/event_wbtest.mbt
           done
 
   generated:

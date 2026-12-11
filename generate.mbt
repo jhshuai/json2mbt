@@ -105,10 +105,7 @@ pub fn generate(
   let parsed = roots.map(root => {
     let samples = []
     for sample in root.samples {
-      match parse_sample(sample) {
-        Ok(json) => samples.push((sample.label, json))
-        Err(found) => errors.push(found)
-      }
+      samples.append(parse_sample(sample, errors))
     }
     (root.name, samples)
   })

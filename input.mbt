@@ -1,10 +1,24 @@
 ///|
-/// One JSON document to learn from. `label` names it in diagnostics, usually
-/// its file name.
+/// A text to learn from, usually a file. `label` names it in diagnostics,
+/// usually by its file name. The text is one JSON value, or with `json_lines`
+/// a JSON value on each line that is not blank, as in JSON Lines: each value
+/// is then a sample of its own, labelled with its line, such as
+/// `events.jsonl:3`.
 #derive(Eq, Debug)
 pub(all) struct Sample {
   label : String
   text : String
+  json_lines : Bool
+}
+
+///|
+/// A sample of one JSON value, or with `json_lines` of JSON Lines.
+pub fn Sample::new(
+  label : String,
+  text : String,
+  json_lines~ : Bool = false,
+) -> Sample {
+  { label, text, json_lines, }
 }
 
 ///|
@@ -72,19 +86,110 @@ fn nesting_depth(json : Json) -> Int32 {
 }
 
 ///|
-/// Parses the text of a sample strictly: a key twice in one object is an
-/// error, and every number keeps its source text so that nothing is rounded.
-fn parse_sample(sample : Sample) -> Result[Json, Diagnostic] {
+/// The JSON values of a sample, each with the label that names it, such as
+/// `events.jsonl:3` for a value of JSON Lines. What cannot be parsed goes to
+/// `errors`.
+fn parse_sample(
+  sample : Sample,
+  errors : Array[Diagnostic],
+) -> Array[(String, Json)] {
   // A byte order mark is not part of JSON, but editors on Windows write one.
   let text = if sample.text.has_prefix("\u{FEFF}") {
     sample.text.unsafe_substring(start=1, end=sample.text.length())
   } else {
     sample.text
   }
+  if !sample.json_lines {
+    match parse_value(text, sample.label, sample.label, 1) {
+      Ok(json) => return [(sample.label, json)]
+      Err(found) => {
+        errors.push(
+          if found.code == "invalid-json" && looks_like_json_lines(text) {
+            {
+              ..found,
+              hint: "it has a JSON value on each line, which is JSON Lines; read it as such, with --lines or as a file named *.jsonl",
+            }
+          } else {
+            found
+          },
+        )
+        return []
+      }
+    }
+  }
+  let values = []
+  let before = errors.length()
+  let mut number = 0
+  for line in text.split("\n") {
+    number = number + 1
+    if line.trim(chars=" \t\r") == "" {
+      continue
+    }
+    if errors.length() - before == max_line_errors {
+      errors.push(
+        error_at(
+          "invalid-json",
+          "more lines are not JSON; only the first \{max_line_errors} are shown",
+          hint="JSON Lines has a whole JSON value on each line; a file of one value is read without --lines",
+          sample=sample.label,
+        ),
+      )
+      return values
+    }
+    let label = "\{sample.label}:\{number}"
+    match parse_value(line.to_owned(), sample.label, label, number) {
+      Ok(json) => values.push((label, json))
+      // The parser does not say where its text ended too early: at the end
+      // of the line.
+      Err({ code: "invalid-json", line: 0, .. } as found) =>
+        errors.push({
+          ..found,
+          line: number,
+          // Columns count UTF-16 code units, as those of the parser do.
+          column: line.trim_end(chars="\r").length() + 1,
+          message: if found.message == "unexpected end of file" {
+            "unexpected end of the line"
+          } else {
+            found.message
+          },
+          hint: "in JSON Lines, every value is on a line of its own",
+        })
+      Err(found) => errors.push(found)
+    }
+  }
+  if values.length() == 0 && errors.length() == before {
+    errors.push(
+      error_at(
+        "no-samples",
+        "there is no JSON value in it",
+        hint="JSON Lines has a JSON value on each line",
+        sample=sample.label,
+      ),
+    )
+  }
+  values
+}
+
+///|
+/// The most lines of one sample of JSON Lines reported as not JSON. More are
+/// likely a file that is not JSON Lines at all.
+let max_line_errors : Int32 = 20
+
+///|
+/// Parses a JSON value strictly: a key twice in one object is an error, and
+/// every number keeps its source text so that nothing is rounded. Errors of
+/// the parser are about `file`, whose line `first_line` is the first line of
+/// `text`; others are about the value, `label`.
+fn parse_value(
+  text : String,
+  file : String,
+  label : String,
+  first_line : Int32,
+) -> Result[Json, Diagnostic] {
   try
     @json.parse(text, reject_duplicate_keys=true, preserve_number_repr=true)
   catch {
-    error => Err(parse_diagnostic(sample.label, error.to_string()))
+    error => Err(parse_diagnostic(file, error.to_string(), first_line~))
   } noraise {
     json =>
       if nesting_depth(json) > max_depth {
@@ -92,7 +197,7 @@ fn parse_sample(sample : Sample) -> Result[Json, Diagnostic] {
           error_at(
             "too-deep",
             "arrays and objects are nested more than \{max_depth} levels deep",
-            sample=sample.label,
+            sample=label,
           ),
         )
       } else {
@@ -102,11 +207,35 @@ fn parse_sample(sample : Sample) -> Result[Json, Diagnostic] {
 }
 
 ///|
+/// Whether a text that is not one JSON value has one on each line that is not
+/// blank, and more than one.
+fn looks_like_json_lines(text : String) -> Bool {
+  let mut values = 0
+  for line in text.split("\n") {
+    if line.trim(chars=" \t\r") == "" {
+      continue
+    }
+    let parsed = try @json.parse(line.to_owned()) catch {
+      _ => false
+    } noraise {
+      _ => true
+    }
+    guard parsed else { return false }
+    values = values + 1
+  }
+  values > 1
+}
+
+///|
 /// Turns a message of the JSON parser of `moonbitlang/core`, such as
 /// `Invalid character 'x' at line 3, column 4`, into a diagnostic. Its columns
 /// count from 0, those of diagnostics from 1. The parser does not tell more
 /// than its message: the type of its errors is becoming abstract.
-fn parse_diagnostic(label : String, message : String) -> Diagnostic {
+fn parse_diagnostic(
+  label : String,
+  message : String,
+  first_line~ : Int32 = 1,
+) -> Diagnostic {
   let (text, line, column) = match message.find(" at line ") {
     Some(at) => {
       let place = message.unsafe_substring(start=at + 9, end=message.length())
@@ -114,7 +243,7 @@ fn parse_diagnostic(label : String, message : String) -> Diagnostic {
       if numbers.length() == 2 {
         (
           message.unsafe_substring(start=0, end=at),
-          decimal_or_zero(numbers[0].to_owned()),
+          decimal_or_zero(numbers[0].to_owned()) + first_line - 1,
           decimal_or_zero(numbers[1].to_owned()) + 1,
         )
       } else {

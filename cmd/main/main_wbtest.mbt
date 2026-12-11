@@ -1,18 +1,28 @@
 ///|
-/// Runs the command on files held in memory. A path that is not there cannot
-/// be read.
+/// Runs the command on files held in memory, and on `stdin` as standard
+/// input. A path that is not there cannot be read.
 fn run_on(
   arguments : Array[String],
   files : Array[(String, String)],
+  stdin? : String,
 ) -> Outcome {
-  run(arguments[:], path => {
-    for file in files {
-      if file.0 == path {
-        return Ok(@utf8.encode(file.1))
+  run(
+    arguments[:],
+    path => {
+      for file in files {
+        if file.0 == path {
+          return Ok(@utf8.encode(file.1))
+        }
       }
-    }
-    Err("no such file")
-  })
+      Err("no such file")
+    },
+    () => {
+      match stdin {
+        Some(text) => Ok(@utf8.encode(text))
+        None => Err("closed")
+      }
+    },
+  )
 }
 
 ///|
@@ -112,6 +122,37 @@ test "--tag tells objects apart by the string at a key" {
 }
 
 ///|
+test "- reads standard input, and JSON Lines a sample per line" {
+  let lines = "{\"id\": 1}\n{\"id\": 2, \"tag\": \"x\"}\n"
+  let piped = run_on(["--lines", "--test", "t.mbt", "-"], [], stdin=lines)
+  inspect(piped.status, content="0")
+  inspect(structs_of(piped.stdout), content="pub(all) struct Root {")
+  assert_true(piped.files[0].1.contains("test \"Root: <stdin>:2\" {"))
+  // A file named *.jsonl is JSON Lines, and its type is named for one line.
+  let events = run_on(["events.jsonl"], [("events.jsonl", lines)])
+  inspect(structs_of(events.stdout), content="pub(all) struct Event {")
+  // Without --lines, standard input is one value.
+  inspect(
+    run_on(["-"], [], stdin=lines).stderr.split("\n").next().unwrap(),
+    content="error[invalid-json] <stdin>:2:1: invalid character '{'",
+  )
+  inspect(
+    run_on(["-"], []).stderr,
+    content=(
+      #|error[cannot-read] <stdin>: closed
+      #|
+    ),
+  )
+  inspect(
+    run_on(["-", "--name", "B", "-"], [], stdin="1").stderr
+    .split("\n")
+    .next()
+    .unwrap(),
+    content="error: - is given twice, but standard input is read once",
+  )
+}
+
+///|
 test "the type is named after the first file unless --name is given" {
   let files = [
     ("samples/github-issue.json", "{\"id\": 1}"),
@@ -164,12 +205,14 @@ test "every file that cannot be read is reported" {
   inspect(outcome.stdout, content="")
   // The UTF-8 check needs bytes that are not UTF-8, which a String cannot
   // hold, so it gets a reader of its own.
-  let latin1 = run(["latin1.json"][:], _ => Ok(b"{\"caf\xe9\": 1}"))
+  let latin1 = run(["latin1.json"][:], _ => Ok(b"{\"caf\xe9\": 1}"), () => {
+    Err("closed")
+  })
   inspect(
     outcome.stderr.split("\n").next().unwrap() + "\n" + latin1.stderr,
     content=(
       #|error[cannot-read] missing.json: no such file
-      #|error[invalid-utf8] latin1.json: the file is not UTF-8
+      #|error[invalid-utf8] latin1.json: the text is not UTF-8
       #|  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first
       #|
     ),

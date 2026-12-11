@@ -8,10 +8,7 @@ fn generate_root(
   maps~ : Array[String] = [],
   tags~ : Array[String] = [],
 ) -> @json2mbt.Generated raise @json2mbt.GenerateError {
-  let samples = texts.mapi((i, text) => @json2mbt.Sample::{
-    label: "s\{i}",
-    text,
-  })
+  let samples = texts.mapi((i, text) => @json2mbt.Sample::new("s\{i}", text))
   @json2mbt.generate(
     [{ name: "Root", samples, }],
     unknown_keys~,
@@ -385,6 +382,118 @@ test "objects whose keys are data become maps" {
 }
 
 ///|
+test "JSON Lines: every line that is not blank is a sample" {
+  // A byte order mark, CRLF line ends and blank lines are all skipped.
+  let text = "\u{FEFF}{\"n\": 1}\r\n\r\n \t\n{\"n\": 2.5, \"s\": \"x\"}\n"
+  let generated = @json2mbt.generate([
+    {
+      name: "Event",
+      samples: [@json2mbt.Sample::new("events.jsonl", text, json_lines=true)],
+    },
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Event {
+      #|  n : Double
+      #|  /// `None` when the key is missing.
+      #|  s : String?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  let tests = generated.tests
+    .split("\n")
+    .filter(line => line.has_prefix("test "))
+    .map(line => line.to_owned())
+    .collect()
+  inspect(
+    tests.join("\n"),
+    content=(
+      #|test "Event: events.jsonl:1" {
+      #|test "Event: events.jsonl:4" {
+    ),
+  )
+}
+
+///|
+test "JSON Lines: errors are at the line and column of the file" {
+  let errors = (text : String, json_lines : Bool) => {
+    let sample = @json2mbt.Sample::new("e.jsonl", text, json_lines~)
+    try @json2mbt.generate([{ name: "Event", samples: [sample], }]) catch {
+      GenerateError(found) => found.map(d => d.to_string()).join("\n")
+    } noraise {
+      _ => "no error"
+    }
+  }
+  inspect(
+    errors(
+      "{\"a\": 1}\n{\"a\":\r\n[1, 2] x\n{\"a\": 1, \"a\": 2}\n" +
+      "[".repeat(130) +
+      "]".repeat(130),
+      true,
+    ),
+    content=(
+      #|error[invalid-json] e.jsonl:2:6: unexpected end of the line
+      #|  hint: in JSON Lines, every value is on a line of its own
+      #|error[invalid-json] e.jsonl:3:8: invalid character 'x'
+      #|error[duplicate-key] e.jsonl:4:10: the key "a" appears twice in one object
+      #|  hint: keep one of them; readers of JSON disagree on which one counts, and a struct has room for one
+      #|error[too-deep] e.jsonl:5: arrays and objects are nested more than 128 levels deep
+    ),
+  )
+  // A file of one value read as JSON Lines: a line is not a value.
+  let pretty = "[\n" + "  {\"a\": \"é\"},\n".repeat(30) + "  1\n]\n"
+  let found = errors(pretty, true)
+    .split("\n")
+    .map(line => line.to_owned())
+    .collect()
+  inspect(
+    [found[0], found[1], found[2], found.length().to_string()].join("\n") +
+    "\n" +
+    found[found.length() - 2] +
+    "\n" +
+    found[found.length() - 1],
+    content=(
+      #|error[invalid-json] e.jsonl:1:2: unexpected end of the line
+      #|  hint: in JSON Lines, every value is on a line of its own
+      #|error[invalid-json] e.jsonl:2:13: invalid character ','
+      #|23
+      #|error[invalid-json] e.jsonl: more lines are not JSON; only the first 20 are shown
+      #|  hint: JSON Lines has a whole JSON value on each line; a file of one value is read without --lines
+    ),
+  )
+  inspect(
+    errors("\n \r\n", true),
+    content=(
+      #|error[no-samples] e.jsonl: there is no JSON value in it
+      #|  hint: JSON Lines has a JSON value on each line
+    ),
+  )
+  // Values on lines of a sample that is not read as JSON Lines.
+  inspect(
+    errors("{\"a\": 1}\n{\"a\": 2}\n", false),
+    content=(
+      #|error[invalid-json] e.jsonl:2:1: invalid character '{'
+      #|  hint: it has a JSON value on each line, which is JSON Lines; read it as such, with --lines or as a file named *.jsonl
+    ),
+  )
+  inspect(
+    type_name_for_items(["github-events", "log", "people", "data"]),
+    content="GithubEvent LogItem Person DataItem",
+  )
+}
+
+///|
+fn type_name_for_items(texts : Array[String]) -> String {
+  texts.map(text => @json2mbt.type_name_for(text, item=true)).join(" ")
+}
+
+///|
 test "objects told apart by a key become an enum with a struct each" {
   let events =
     #|{"events": [
@@ -604,20 +713,23 @@ test "enums of the same variants are one enum, and a root can be one" {
     {
       name: "Pair",
       samples: [
-        { label: "a", text: "{\"a\": 1, \"b\": \"x\"}", },
-        { label: "b", text: "{\"a\": \"y\", \"b\": 2}", },
+        @json2mbt.Sample::new("a", "{\"a\": 1, \"b\": \"x\"}"),
+        @json2mbt.Sample::new("b", "{\"a\": \"y\", \"b\": 2}"),
       ],
     },
     {
       name: "Scalar",
-      samples: [{ label: "c", text: "1", }, { label: "d", text: "\"x\"", }],
+      samples: [
+        @json2mbt.Sample::new("c", "1"),
+        @json2mbt.Sample::new("d", "\"x\""),
+      ],
     },
     {
       name: "Maybe",
       samples: [
-        { label: "e", text: "1", },
-        { label: "f", text: "null", },
-        { label: "g", text: "[2]", },
+        @json2mbt.Sample::new("e", "1"),
+        @json2mbt.Sample::new("f", "null"),
+        @json2mbt.Sample::new("g", "[2]"),
       ],
     },
   ])
@@ -691,10 +803,10 @@ test "a root that is not an object becomes a tuple struct" {
     {
       name: "Issues",
       samples: [
-        { label: "a", text: "[{\"id\": 1}, {\"id\": 2, \"x\": true}]", },
+        @json2mbt.Sample::new("a", "[{\"id\": 1}, {\"id\": 2, \"x\": true}]"),
       ],
     },
-    { name: "Count", samples: [{ label: "b", text: "42", }], },
+    { name: "Count", samples: [@json2mbt.Sample::new("b", "42")], },
   ])
   inspect(
     structs(generated.code),
@@ -912,7 +1024,7 @@ test "root names" {
   let errors = (names : Array[String]) => {
     let roots = names.map(name => @json2mbt.Root::{
       name,
-      samples: [{ label: "x", text: "1", }],
+      samples: [@json2mbt.Sample::new("x", "1")],
     })
     try @json2mbt.generate(roots) catch {
       GenerateError(found) => found.map(d => d.to_string()).join("\n")

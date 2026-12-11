@@ -59,10 +59,15 @@ compiles without warnings.
 ```text
 json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
 
-  SAMPLE                 a file with one JSON value, in UTF-8
+  SAMPLE                 a file with one JSON value, in UTF-8, or - for
+                         standard input. A file named *.jsonl or *.ndjson
+                         holds a JSON value on each line, as JSON Lines
   --name NAME            the name of the type of the samples after it; by
                          default it comes from the first file name, so
-                         issue.json gives Issue
+                         issue.json gives Issue, events.jsonl gives Event
+                         and standard input gives Root
+  --lines                read every SAMPLE as JSON Lines, a JSON value on
+                         each line, such as standard input from a log
   -o, --output FILE      write the code to FILE instead of printing it
   --test FILE            also write a white-box test, to name *_wbtest.mbt,
                          that runs every sample through the code and
@@ -84,7 +89,17 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
 ```
 
 Several `--name` groups make several types in one file, which share the
-structs they have in common. Warnings and errors go to the standard error; the
+structs they have in common. In [JSON Lines](https://jsonlines.org), each line
+that is not blank is a sample of its own, named by its line in diagnostics and
+tests, such as `events.jsonl:3`; a line may end with CRLF. Logs and exports
+are often JSON Lines, and can be piped in:
+
+```text
+$ tail -n 1000 events.jsonl | json2mbt --lines --name Event --tag /type -
+```
+
+A file of several values that is not read as JSON Lines is an error whose hint
+says to read it so. Warnings and errors go to the standard error; the
 exit status is 0 if code was written, 1 if the samples were rejected and 2 if
 the arguments are wrong.
 
@@ -95,9 +110,14 @@ mooncakes. From a clone of this repository:
 moon run cmd/main --target native -- --name User user1.json user2.json
 ```
 
-It runs on every backend; it reads files with `moonbitlang/x/fs`. On wasm-gc,
-moonrun 1.0.0-rc2 prints what a program writes to the standard error to the
-standard output, so there use `-o` to keep warnings out of the code.
+It runs on every backend; it reads files with `moonbitlang/x/fs`, and standard
+input in a way of its own on each: C's `fread` on native, Node's
+`fs.readFileSync(0)` on js, and on wasm and wasm-gc a host function of moonrun,
+`read_bytes_from_stdin`, which moonrun marks unstable; where standard input
+cannot be read, such as a directory, moonrun stops the program with the
+error of the system and a stack trace instead of `error[cannot-read]`. On wasm-gc, moonrun
+1.0.0-rc2 prints what a program writes to the standard error to the standard
+output, so there use `-o` to keep warnings out of the code.
 
 ## A real example
 
@@ -290,7 +310,7 @@ sample, its line and column or the JSON Pointer of the place, and often a hint.
 | `invalid-name`         | a `--name` that cannot name a struct, or one given twice   |
 | `invalid-map`          | a `--map` place where the samples have no object           |
 | `invalid-tag`          | a `--tag` that is not a pointer to a key, a place where the samples have no object, an object there without a string at the key, or a place inside the values of a map |
-| `no-samples`           | a type without samples                                     |
+| `no-samples`           | a type without samples, or JSON Lines without a value      |
 | `too-large`            | a definition would take more than 16,000 lines, near the limit of moonc |
 | `round-trip`           | a sample would not come back unchanged (a bug in json2mbt) |
 | `cannot-read`, `invalid-utf8`, `cannot-write` | the command cannot read a sample or write a file |
@@ -305,14 +325,8 @@ why. A byte order mark at the start of a sample is skipped.
 ///|
 test "generate types from samples" {
   let samples = [
-    @json2mbt.Sample::{
-      label: "a.json",
-      text: "{\"id\": 1, \"tags\": [\"x\"]}",
-    },
-    @json2mbt.Sample::{
-      label: "b.json",
-      text: "{\"id\": 3000000000, \"tags\": []}",
-    },
+    @json2mbt.Sample::new("a.json", "{\"id\": 1, \"tags\": [\"x\"]}"),
+    @json2mbt.Sample::new("b.json", "{\"id\": 3000000000, \"tags\": []}"),
   ]
   let generated = @json2mbt.generate([{ name: "Item", samples, }])
   assert_true(generated.code.contains("  id : Int64\n"))
@@ -325,8 +339,8 @@ test "generate types from samples" {
 ///|
 test "samples that cannot be typed safely" {
   let samples = [
-    @json2mbt.Sample::{ label: "a.json", text: "{\"id\": 1, \"id\": 2}", },
-    @json2mbt.Sample::{ label: "b.json", text: "[1, 2", },
+    @json2mbt.Sample::new("a.json", "{\"id\": 1, \"id\": 2}"),
+    @json2mbt.Sample::new("b.json", "[1, 2"),
   ]
   let found = try @json2mbt.generate([{ name: "Item", samples, }]) catch {
     GenerateError(found) => found
@@ -344,12 +358,15 @@ test "samples that cannot be typed safely" {
 }
 ```
 
-`generate` takes the roots, each a name and its samples, and the options
+A sample is made with `Sample::new(label, text)`, or
+`Sample::new(label, text, json_lines=true)` for JSON Lines, whose values are
+then samples labelled with their lines. `generate` takes the roots, each a
+name and its samples, and the options
 `unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
 `AlwaysInt64`), `maps` (the places of `--map`) and `tags` (the keys of
 `--tag`). It gives the code, the test file and the warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
-name as the command does.
+name as the command does, with `item=true` for a file of JSON Lines.
 
 ## Status
 
@@ -366,6 +383,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
   distinct and readable for any key;
 - unknown keys kept in `extra`, or rejected;
 - the check that every sample comes back unchanged, and the test file;
+- JSON Lines, a sample per line, and samples from the standard input;
 - the command, with every problem reported at once.
 
 Not implemented yet:
@@ -378,8 +396,9 @@ Not implemented yet:
 - telling maps from structs by more than the first character of the keys:
   objects keyed by names, such as currencies, are maps only when given;
 - string formats such as dates, which stay `String`;
-- reading samples from the standard input, or several values from one file
-  (JSON Lines).
+- a JSON Schema of the types (`--emit-schema`);
+- widening the types of earlier samples with new ones without the earlier
+  samples, and a playground in the browser.
 
 ## How the generated code is checked
 
@@ -402,12 +421,12 @@ the edges of the generated code: keys, struct names and enum names just below
 and above the 80 columns where `moon fmt` breaks lines, keys that are keywords
 or hold characters that end a line of MoonBit source (U+2028 and U+2029),
 places with every kind of value, maps, objects told apart by a key, roots that
-are not objects, the options, and a sample longer than moonc accepts in one
-definition. `samples/github-events.json` is also checked with `--tag /*/type`.
+are not objects, files of JSON Lines with CRLF, blank lines and a byte order
+mark, the options, and a sample longer than moonc accepts in one definition. `samples/github-events.json` is also checked with `--tag /*/type`.
 
 CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
 accepts all 220 files, and the code for every one of them, for the events with
-`--tag`, and for the 31 synthetic roots, passes the three checks. 28 of the files have places with
+`--tag`, and for the 33 synthetic roots, passes the three checks. 28 of the files have places with
 several kinds of values, which give 165 enums, and 17 have maps, such as the
 responses of OpenAPI descriptions, keyed by HTTP status codes.
 
@@ -426,7 +445,11 @@ MoonBit 1.0.0-rc2. Native tests need a C compiler: on Windows, CI uses MSVC.
 ## Licence and origins
 
 Apache-2.0; see `LICENSE`. All code was written for this project; it reuses no
-code from elsewhere. The samples in the tests are written by hand.
+code from elsewhere. Reading standard input follows how `moonbitlang/x/fs`
+(Apache-2.0) reaches the host: the js backend gets Node's `fs` module with
+`process.getBuiltinModule`, and on wasm and wasm-gc moonrun's byte arrays are
+read with the same host functions. The samples in the tests are written by
+hand.
 
 The JSON files that `tools/corpus.py` fetches come from the tests of
 [quicktype](https://github.com/glideapps/quicktype), commit `c39af7d3`, which

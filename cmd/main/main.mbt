@@ -8,10 +8,15 @@ let usage : String =
   #|ToJson implementations. Nothing is written unless every sample decodes with
   #|the types and encodes back to the same JSON value.
   #|
-  #|  SAMPLE                 a file with one JSON value, in UTF-8
+  #|  SAMPLE                 a file with one JSON value, in UTF-8, or - for
+  #|                         standard input. A file named *.jsonl or *.ndjson
+  #|                         holds a JSON value on each line, as JSON Lines
   #|  --name NAME            the name of the type of the samples after it; by
   #|                         default it comes from the first file name, so
-  #|                         issue.json gives Issue
+  #|                         issue.json gives Issue, events.jsonl gives Event
+  #|                         and standard input gives Root
+  #|  --lines                read every SAMPLE as JSON Lines, a JSON value on
+  #|                         each line, such as standard input from a log
   #|  -o, --output FILE      write the code to FILE instead of printing it
   #|  --test FILE            also write a white-box test, to name *_wbtest.mbt,
   #|                         that runs every sample through the code and
@@ -70,23 +75,37 @@ fn file_stem(path : String) -> String {
 }
 
 ///|
+/// How standard input is named in diagnostics and tests.
+let stdin_label = "<stdin>"
+
+///|
+/// Whether a file is JSON Lines by its name.
+fn is_json_lines(path : String) -> Bool {
+  let lower = path.to_lower()
+  lower.has_suffix(".jsonl") || lower.has_suffix(".ndjson")
+}
+
+///|
 priv struct Group {
   name : String?
   paths : Array[String]
 }
 
 ///|
-/// Runs json2mbt on the arguments, reading files with `read_file`, which gives
-/// the bytes of a file or why it cannot be read.
+/// Runs json2mbt on the arguments, reading files with `read_file` and
+/// standard input with `read_stdin`, which give the bytes or why they cannot
+/// be read.
 fn run(
   arguments : ArrayView[String],
   read_file : (String) -> Result[Bytes, String],
+  read_stdin : () -> Result[Bytes, String],
 ) -> Outcome {
   let groups : Array[Group] = []
   let mut output = None
   let mut test_output = None
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
+  let mut lines = false
   let maps = []
   let tags = []
   let mut i = 0
@@ -127,6 +146,7 @@ fn run(
           Ok(pointer) => tags.push(pointer)
           Err(outcome) => return outcome
         }
+      "--lines" => lines = true
       "--reject-unknown-keys" => unknown_keys = Reject
       "--int64" => integers = AlwaysInt64
       _ =>
@@ -153,32 +173,50 @@ fn run(
   if output is Some(path) && test_output == Some(path) {
     return usage_error("the code and the test cannot go to the same file")
   }
+  if groups
+    .iter()
+    .flat_map(group => group.paths.iter())
+    .filter(path => path == "-")
+    .count() >
+    1 {
+    return usage_error("- is given twice, but standard input is read once")
+  }
   // Read every file, and report every one that cannot be read.
   let problems = StringBuilder()
   let roots = []
   for group in groups {
     let samples = []
     for path in group.paths {
-      let bytes = match read_file(path) {
+      let label = if path == "-" { stdin_label } else { path }
+      let read = if path == "-" { read_stdin() } else { read_file(path) }
+      let bytes = match read {
         Ok(bytes) => bytes
         Err(reason) => {
-          problems.write_string("error[cannot-read] \{path}: \{reason}\n")
+          problems.write_string("error[cannot-read] \{label}: \{reason}\n")
           continue
         }
       }
       let text = @utf8.decode(bytes) catch {
         _ => {
           problems.write_string(
-            "error[invalid-utf8] \{path}: the file is not UTF-8\n  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first\n",
+            "error[invalid-utf8] \{label}: the text is not UTF-8\n  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first\n",
           )
           continue
         }
       }
-      samples.push(@json2mbt.Sample::{ label: path, text, })
+      samples.push(
+        @json2mbt.Sample::new(
+          label,
+          text,
+          json_lines=lines || is_json_lines(path),
+        ),
+      )
     }
-    let name = match group.name {
-      Some(name) => name
-      None => @json2mbt.type_name_for(file_stem(group.paths[0]))
+    let name = match (group.name, group.paths[0]) {
+      (Some(name), _) => name
+      (None, "-") => "Root"
+      (None, path) =>
+        @json2mbt.type_name_for(file_stem(path), item=is_json_lines(path))
     }
     roots.push(@json2mbt.Root::{ name, samples, })
   }
@@ -232,13 +270,17 @@ let program_arguments : Int32 = 1
 fn main {
   let arguments = @env.args()
   let skipped = arguments.length().min(program_arguments)
-  let outcome = run(arguments[skipped:], path => {
-    try @fs.read_file_to_bytes(path) catch {
-      IOError(reason) => Err(reason)
-    } noraise {
-      bytes => Ok(bytes)
-    }
-  })
+  let outcome = run(
+    arguments[skipped:],
+    path => {
+      try @fs.read_file_to_bytes(path) catch {
+        IOError(reason) => Err(reason)
+      } noraise {
+        bytes => Ok(bytes)
+      }
+    },
+    read_stdin,
+  )
   let mut status = outcome.status
   for file in outcome.files {
     @fs.write_string_to_file(file.0, file.1) catch {
