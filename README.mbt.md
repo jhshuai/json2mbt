@@ -1,0 +1,255 @@
+# json2mbt
+
+Generates MoonBit types from samples of JSON, with `FromJson` and `ToJson`
+implementations written out in full. It writes code only if every sample
+decodes with the generated types and encodes back to the same JSON value;
+otherwise it reports the sample and the place, and writes nothing.
+
+It is for code that reads JSON whose shape is known only from examples: the
+responses of an HTTP API, configuration files, exported data. It also writes a
+test that runs every sample through the generated code, so the test fails as
+soon as the code and the samples disagree.
+
+## An example
+
+Two samples of a user, `user1.json` and `user2.json`:
+
+```text
+{"id": 1, "login": "octocat", "site_admin": false, "plan": {"name": "pro", "space": 976562499}}
+{"id": 2, "login": "hubot", "site_admin": true, "plan": null, "email": "hubot@example.com"}
+```
+
+`json2mbt --name User user1.json user2.json` prints, among the code that decodes and
+encodes them:
+
+```text
+pub(all) struct User {
+  id : Int32
+  login : String
+  site_admin : Bool
+  /// `None` when the value is null.
+  plan : Plan?
+  /// `None` when the key is missing.
+  email : String?
+  /// Keys that no sample had, with their values. A key that is also a
+  /// field above is left out when encoding.
+  extra : Map[String, Json]
+}
+
+pub impl @json.FromJson for User with fn from_json(json, path) {
+  let fields = ObjectReader::new(json, path)
+  {
+    id: fields.required("id", read_int32()),
+    login: fields.required("login", read_string()),
+    site_admin: fields.required("site_admin", read_bool()),
+    plan: fields.required("plan", read_nullable(read_value())),
+    email: fields.optional("email", read_string()),
+    extra: fields.rest(),
+  }
+}
+```
+
+The code needs `moonbitlang/core/json` and nothing else. It defines private
+helpers (`ObjectReader`, `read_int32` and so on, only those it uses), so it
+belongs in a package of its own. It is laid out as `moon fmt` lays it out, and
+compiles without warnings.
+
+## The command
+
+```text
+json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
+
+  SAMPLE                 a file with one JSON value, in UTF-8
+  --name NAME            the name of the type of the samples after it; by
+                         default it comes from the first file name, so
+                         issue.json gives Issue
+  -o, --output FILE      write the code to FILE instead of printing it
+  --test FILE            also write a white-box test, to name *_wbtest.mbt,
+                         that runs every sample through the code and
+                         checks that it comes back unchanged
+  --reject-unknown-keys  make the decoders fail on a key that no sample
+                         had, instead of keeping it in a field `extra`
+  --int64                use Int64 for every integer, not only for those
+                         beyond Int32
+```
+
+Several `--name` groups make several types in one file, which share the
+structs they have in common. Warnings and errors go to the standard error; the
+exit status is 0 if code was written, 1 if the samples were rejected and 2 if
+the arguments are wrong.
+
+The command is the module `jhshuai/json2mbt-cli` in `cmd/`, which is not on
+mooncakes. From a clone of this repository:
+
+```text
+moon run cmd/main --target native -- --name User user1.json user2.json
+```
+
+It runs on every backend; it reads files with `moonbitlang/x/fs`. On wasm-gc,
+moonrun 1.0.0-rc2 prints what a program writes to the standard error to the
+standard output, so there use `-o` to keep warnings out of the code.
+
+## How the types are chosen
+
+All samples of a type are read together, and every place in them (the root,
+`/plan`, `/labels/*/name`) gets one type that fits every value seen there.
+
+| Values seen at a place                        | MoonBit type                      |
+| --------------------------------------------- | --------------------------------- |
+| `true`, `false`                               | `Bool`                            |
+| integers in the range of Int32                | `Int32`                           |
+| integers beyond Int32, within Int64           | `Int64`                           |
+| numbers with fractions or exponents           | `Double`, if it holds each one exactly |
+| strings                                       | `String`                          |
+| arrays                                        | `Array[T]` of the type of their items |
+| objects                                       | a struct, with a field per key    |
+| also `null`                                   | `T?`                              |
+| a key missing from some objects               | a field `T?`, or `T??` if it is also null |
+| only `null`, only `[]`, or several kinds      | `Json`, with a warning            |
+
+Numbers are taken by their exact decimal value. `1.0` and `1e2` count as
+fractions, and a place where an integer is beyond 2^53 and other numbers have
+fractions is `Json`, as no Double holds such an integer exactly. So is a place
+with an integer beyond Int64, or a number such as `0.10000000000000000001` that
+no Double holds; `Json` keeps every digit. `Int64` values are encoded with all
+their digits, and decoded from the text of the number, which the parser of
+`moonbitlang/core/json` keeps for integers from 2^53 on. Without that text,
+the decoder takes integers only below 2^53, and fails on others rather than
+guess.
+
+Objects with the same keys and types, wherever they are, share one struct.
+A struct is named after its key (`plan` gives `Plan`); the items of an array
+after the singular of its key (`labels` gives `Label`, `people` gives
+`Person`). A name that is taken gets the name of its parent in front, then a
+number. Fields are the keys in snake case (`htmlUrl` gives `html_url`); a
+keyword gets a `_` at the end and a key that starts with a digit one in front,
+and the key is in a comment wherever the name differs. A root that is not an
+object is a tuple struct, such as `pub(all) struct Users(Array[User])`.
+
+Decoders fail with a `JsonDecodeError` and its path on a value that does not
+fit, such as a missing key, `null` where none was seen, or `1.5` for an
+`Int32`. Keys that no sample had go into the field `extra`, and come back
+when encoding, unless `--reject-unknown-keys` makes them an error.
+
+## What "the same JSON value" means
+
+Before writing anything, json2mbt decodes and encodes every sample with a
+model of the generated code, and compares the result with the sample: the same
+keys with the same values, numbers equal by their exact decimal value. What
+JSON does not count as part of the value may differ: the order of keys,
+spaces, and the spelling of numbers (`1.50` comes back as `1.5`, `1e2` as
+`100`). If a sample does not come back, that is a bug in json2mbt, and it says
+so with an error `round-trip` instead of writing code.
+
+The test that `--test` writes does the same with the generated code itself, on
+every backend that runs it.
+
+## What it rejects
+
+Every problem is reported, not only the first, as `error[code]` with the
+sample, its line and column or the JSON Pointer of the place, and often a hint.
+
+| Code                   | Meaning                                                    |
+| ---------------------- | ---------------------------------------------------------- |
+| `invalid-json`         | the sample is not JSON (the parser's message)              |
+| `duplicate-key`        | an object has a key twice; readers of JSON disagree on which one counts |
+| `too-deep`             | nesting deeper than 128 arrays and objects                 |
+| `invalid-name`         | a `--name` that cannot name a struct, or one given twice   |
+| `no-samples`           | a type without samples                                     |
+| `too-large`            | a definition would take more than 16,000 lines, near the limit of moonc |
+| `round-trip`           | a sample would not come back unchanged (a bug in json2mbt) |
+| `cannot-read`, `invalid-utf8`, `cannot-write` | the command cannot read a sample or write a file |
+
+Warnings (`only-null`, `only-empty-arrays`, `mixed-kinds`,
+`integer-out-of-range`, `inexact-number`) say where a place became `Json`, and
+why. A byte order mark at the start of a sample is skipped.
+
+## The library
+
+```mbt check
+///|
+test "generate types from samples" {
+  let samples = [
+    @json2mbt.Sample::{
+      label: "a.json",
+      text: "{\"id\": 1, \"tags\": [\"x\"]}",
+    },
+    @json2mbt.Sample::{
+      label: "b.json",
+      text: "{\"id\": 3000000000, \"tags\": []}",
+    },
+  ]
+  let generated = @json2mbt.generate([{ name: "Item", samples, }])
+  assert_true(generated.code.contains("  id : Int64\n"))
+  assert_true(generated.code.contains("  tags : Array[String]\n"))
+  // One test per sample.
+  assert_true(generated.tests.contains("test \"Item: b.json\" {"))
+  assert_eq(generated.warnings, [])
+}
+
+///|
+test "samples that cannot be typed safely" {
+  let samples = [
+    @json2mbt.Sample::{ label: "a.json", text: "{\"id\": 1, \"id\": 2}", },
+    @json2mbt.Sample::{ label: "b.json", text: "[1, 2", },
+  ]
+  let found = try @json2mbt.generate([{ name: "Item", samples, }]) catch {
+    GenerateError(found) => found
+  } noraise {
+    _ => []
+  }
+  inspect(
+    found.map(item => item.to_string()).join("\n"),
+    content=(
+      #|error[duplicate-key] a.json:1:11: the key "id" appears twice in one object
+      #|  hint: keep one of them; readers of JSON disagree on which one counts, and a struct has room for one
+      #|error[invalid-json] b.json: unexpected end of file
+    ),
+  )
+}
+```
+
+`generate` takes the roots, each a name and its samples, and the options
+`unknown_keys` (`Keep` or `Reject`) and `integers` (`Smallest` or
+`AlwaysInt64`). It gives the code, the test file and the warnings, or raises
+`GenerateError` with every error. `type_name_for` turns a file name into a type
+name as the command does.
+
+## Status
+
+Implemented, and tested on wasm, wasm-gc, js and native:
+
+- inference of `Bool`, `Int32`, `Int64`, `Double`, `String`, arrays, structs,
+  nullable and optional fields, with `Json` and a warning where no type fits;
+- exact numbers: no type is chosen that would round a number of a sample;
+- one struct for objects of the same shape, and names that are valid,
+  distinct and readable for any key;
+- unknown keys kept in `extra`, or rejected;
+- the check that every sample comes back unchanged, and the test file;
+- the command, with every problem reported at once.
+
+Not implemented yet:
+
+- enums for places with several kinds of values, which are `Json` now;
+- objects used as maps, with keys such as ids, which now become a struct with
+  a field per key seen;
+- string formats such as dates, which stay `String`;
+- reading samples from the standard input, or several values from one file
+  (JSON Lines).
+
+## Development
+
+```text
+moon fmt --check
+moon info
+moon check --deny-warn --target wasm-gc
+moon test --target wasm-gc     # also wasm, js and native
+```
+
+CI runs all of this on Linux, Windows and macOS, for all four backends, with
+MoonBit 1.0.0-rc2. Native tests need a C compiler: on Windows, CI uses MSVC.
+
+## Licence and origins
+
+Apache-2.0; see `LICENSE`. All code was written for this project; it reuses no
+code from elsewhere. The samples in the tests are written by hand.
