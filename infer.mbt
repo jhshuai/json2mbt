@@ -1,8 +1,8 @@
 // Inference runs in two steps. `Node::add` folds every value found at one
 // place of the samples into a `Node`: how often each kind of value occurred,
 // and for objects and arrays, the nodes of their contents. `Inference::resolve`
-// then turns the nodes into types, and says with a warning wherever it falls
-// back to `Json`.
+// then turns the nodes into types: a struct, an enum where there is more than
+// one kind of value, and `Json` with a warning where no type fits.
 
 ///|
 /// A place in one sample, turned into a JSON Pointer only when a diagnostic
@@ -200,6 +200,67 @@ priv enum Ty {
   Nullable(Ty)
   /// A struct, by its index in `Inference::records`.
   Record(Int32)
+  /// An enum with a variant for each kind of value, by its index in
+  /// `Inference::unions`.
+  Union(Int32)
+}
+
+///|
+/// The kinds of JSON values other than null, in the order json2mbt lists them.
+#derive(Eq)
+priv enum Kind {
+  BoolKind
+  NumberKind
+  StringKind
+  ArrayKind
+  ObjectKind
+}
+
+///|
+/// The name of the variant of an enum that holds values of the kind.
+fn Kind::variant(self : Kind) -> String {
+  match self {
+    BoolKind => "Bool"
+    NumberKind => "Number"
+    StringKind => "String"
+    ArrayKind => "Array"
+    ObjectKind => "Object"
+  }
+}
+
+///|
+fn Kind::described(self : Kind) -> String {
+  match self {
+    BoolKind => "a boolean"
+    NumberKind => "a number"
+    StringKind => "a string"
+    ArrayKind => "an array"
+    ObjectKind => "an object"
+  }
+}
+
+///|
+/// A pattern of MoonBit that matches the JSON values of the kind.
+fn Kind::pattern(self : Kind) -> String {
+  match self {
+    BoolKind => "True | False"
+    NumberKind => "Number(_, ..)"
+    StringKind => "String(_)"
+    ArrayKind => "Array(_)"
+    ObjectKind => "Object(_)"
+  }
+}
+
+///|
+fn kind_of(json : Json) -> Kind? {
+  match json {
+    Null => None
+    True | False => Some(BoolKind)
+    Number(_, ..) => Some(NumberKind)
+    String(_) => Some(StringKind)
+    Array(_) => Some(ArrayKind)
+    Object(_) => Some(ObjectKind)
+  }
 }
 
 ///|
@@ -213,8 +274,24 @@ priv struct Record {
   root : String?
   mut name : String
   mut extra_name : String
-  /// When it was named, to write the structs in that order.
-  mut order : Int32
+}
+
+///|
+/// An enum to generate, for a place where the samples have more than one kind
+/// of value. Its variants hold one kind each, so the generated decoder picks
+/// the variant by the kind of the JSON value and never has to guess.
+priv struct Union {
+  patterns : Array[String]
+  variants : Array[Variant]
+  /// Whether this is the type of a root, which is never merged with another.
+  root : String?
+  mut name : String
+}
+
+///|
+priv struct Variant {
+  kind : Kind
+  ty : Ty
 }
 
 ///|
@@ -233,13 +310,26 @@ priv struct Inference {
   /// Records by the text of their fields, to give one struct to objects of the
   /// same shape.
   by_signature : Map[String, Int32]
+  unions : Array[Union]
+  /// Unions by the text of their variants, likewise.
+  union_by_signature : Map[String, Int32]
+  /// The records and unions in the order they were named, which is the order
+  /// they are written in.
+  named : Array[Ty]
   warnings : Array[Diagnostic]
-  mut named : Int32
 }
 
 ///|
 fn Inference::new(integers : Integers) -> Inference {
-  { integers, records: [], by_signature: Map([]), warnings: [], named: 0, }
+  {
+    integers,
+    records: [],
+    by_signature: Map([]),
+    unions: [],
+    union_by_signature: Map([]),
+    named: [],
+    warnings: [],
+  }
 }
 
 ///|
@@ -271,19 +361,19 @@ fn display_pattern(pattern : String) -> String {
 fn Inference::resolve(self : Inference, node : Node, root? : String) -> Ty {
   let kinds = []
   if node.bools > 0 {
-    kinds.push(("a boolean", node.bools))
+    kinds.push(BoolKind)
   }
   if node.numbers > 0 {
-    kinds.push(("a number", node.numbers))
+    kinds.push(NumberKind)
   }
   if node.strings > 0 {
-    kinds.push(("a string", node.strings))
+    kinds.push(StringKind)
   }
   if node.arrays > 0 {
-    kinds.push(("an array", node.arrays))
+    kinds.push(ArrayKind)
   }
   if node.objects > 0 {
-    kinds.push(("an object", node.objects))
+    kinds.push(ObjectKind)
   }
   if kinds.length() == 0 {
     // Only `null`; the items of arrays that were always empty never get here,
@@ -296,32 +386,65 @@ fn Inference::resolve(self : Inference, node : Node, root? : String) -> Ty {
     )
     return Json("every value in the samples was null")
   }
-  if kinds.length() > 1 {
-    let seen = kinds.map(kind => "\{kind.0} (\{times(kind.1)})")
-    self.warn(
-      "mixed-kinds",
-      node.pattern,
-      "the value here is " +
-      join_words(seen, "or") +
-      "; typed as Json until json2mbt supports unions",
-    )
-    return Json("the samples have more than one kind of value here")
-  }
-  let base = if node.bools > 0 {
-    Bool
-  } else if node.numbers > 0 {
-    self.resolve_number(node)
-  } else if node.strings > 0 {
-    String
-  } else if node.arrays > 0 {
-    Array(self.resolve_items(node))
+  let base = if kinds.length() > 1 {
+    Union(self.resolve_union(node, kinds, root))
   } else {
-    Record(self.resolve_record(node, root))
+    self.resolve_kind(node, kinds[0], root)
   }
   if node.nulls > 0 && !(base is Json(_)) {
     Nullable(base)
   } else {
     base
+  }
+}
+
+///|
+/// The type of the values of one kind seen at `node`.
+fn Inference::resolve_kind(
+  self : Inference,
+  node : Node,
+  kind : Kind,
+  root : String?,
+) -> Ty {
+  match kind {
+    BoolKind => Bool
+    NumberKind => self.resolve_number(node)
+    StringKind => String
+    ArrayKind => Array(self.resolve_items(node))
+    ObjectKind => Record(self.resolve_record(node, root))
+  }
+}
+
+///|
+/// An enum with a variant for each of the kinds of values seen at `node`.
+fn Inference::resolve_union(
+  self : Inference,
+  node : Node,
+  kinds : Array[Kind],
+  root : String?,
+) -> Int32 {
+  let variants = kinds.map(kind => {
+    kind,
+    ty: self.resolve_kind(node, kind, None),
+  })
+  let signature = match root {
+    Some(name) => "root \{name}"
+    None =>
+      variants
+      .map(variant => "\{variant.kind.variant()}(\{ty_signature(variant.ty)})")
+      .join("|")
+  }
+  match self.union_by_signature.get(signature) {
+    Some(index) => {
+      self.unions[index].patterns.push(node.pattern)
+      index
+    }
+    None => {
+      let index = self.unions.length()
+      self.unions.push({ patterns: [node.pattern], variants, root, name: "", })
+      self.union_by_signature[signature] = index
+      index
+    }
   }
 }
 
@@ -410,7 +533,6 @@ fn Inference::resolve_record(
         root,
         name: "",
         extra_name: "",
-        order: 0,
       })
       self.by_signature[signature] = index
       index
@@ -442,15 +564,7 @@ fn ty_signature(ty : Ty) -> String {
     Array(item) => "Array[\{ty_signature(item)}]"
     Nullable(inner) => "Nullable[\{ty_signature(inner)}]"
     Record(index) => "Record[\{index}]"
-  }
-}
-
-///|
-fn times(count : Int32) -> String {
-  if count == 1 {
-    "once"
-  } else {
-    "\{count} times"
+    Union(index) => "Union[\{index}]"
   }
 }
 

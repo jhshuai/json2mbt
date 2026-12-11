@@ -121,6 +121,58 @@ test "layout breaks a group that does not fit, one item per line" {
 }
 
 ///|
+test "layout of a call: the arguments break first, then the function" {
+  // `read_array(read_array(read_value()))(json, path)`: 36 columns for the
+  // function, 48 in all.
+  let call = Call(
+    Group(
+      "read_array(",
+      [Group("read_array(", [Text("read_value()")], ")")],
+      ")",
+    ),
+    "json, path",
+  )
+  let write = (column : Int32) => {
+    let out = StringBuilder()
+    write_spaces(out, column)
+    call.write(out, column, column)
+    out.to_string()
+  }
+  assert_eq(write(32), " ".repeat(32) + call.flat())
+  inspect(
+    write(33),
+    content=(
+      #|                                 read_array(read_array(read_value()))(
+      #|                                   json, path,
+      #|                                 )
+    ),
+  )
+  inspect(
+    write(45),
+    content=(
+      #|                                             read_array(
+      #|                                               read_array(read_value()),
+      #|                                             )(json, path)
+    ),
+  )
+  // A match arm moves its body to the next line before breaking it.
+  let out = StringBuilder()
+  write_arm(out, 30, "Array(_)", Group("Array(", [call], ")"))
+  inspect(
+    out.to_string(),
+    content=(
+      #|                              Array(_) =>
+      #|                                Array(
+      #|                                  read_array(read_array(read_value()))(
+      #|                                    json, path,
+      #|                                  ),
+      #|                                )
+      #|
+    ),
+  )
+}
+
+///|
 test "the model of the generated code catches a type that does not fit" {
   let inference = Inference::new(Smallest)
   let json = @json.parse("{\"a\": [1, 2.5]}", preserve_number_repr=true)
@@ -131,7 +183,6 @@ test "the model of the generated code catches a type that does not fit" {
     root: Some("Root"),
     name: "Root",
     extra_name: "extra",
-    order: 0,
   })
   debug_inspect(
     inference.verify(Record(record), json, "s", Keep).map(d => d.to_string()),
@@ -154,6 +205,32 @@ test "the model of the generated code catches a type that does not fit" {
     .map(d => d.pointer),
     content=(
       #|Some("/b")
+    ),
+  )
+  // An enum takes the kinds of values it has variants for, and no other.
+  let union = inference.unions.length()
+  inference.unions.push({
+    patterns: [""],
+    variants: [
+      { kind: NumberKind, ty: Int32, },
+      { kind: StringKind, ty: String, },
+    ],
+    root: Some("Root"),
+    name: "Root",
+  })
+  assert_true(
+    inference.verify(Union(union), @json.parse("\"x\""), "s", Keep) is None,
+  )
+  debug_inspect(
+    [@json.parse("null"), @json.parse("true"), @json.parse("1.5")].map(json => {
+      inference.verify(Union(union), json, "s", Keep).map(d => d.message)
+    }),
+    content=(
+      #|[
+      #|  Some("the generated code would not decode this value: expected a number or a string"),
+      #|  Some("the generated code would not decode this value: expected a number or a string"),
+      #|  Some("the generated code would not decode this value: expected an integer in the range of Int32"),
+      #|]
     ),
   )
   // Int64 keeps every digit; Double rounds, which `difference` sees.

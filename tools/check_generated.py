@@ -13,10 +13,11 @@ A file that json2mbt rejects is listed with the reason; that is not a failure.
 Anything else is: json2mbt crashing, or code that fails one of the checks.
 
 --synthetic adds samples made for the edges of the generated code: keys,
-struct names and types just below and above the 80 columns where `moon fmt`
-breaks lines, keys that are keywords or hold characters that end a line of
-MoonBit source, roots that are not objects, both options, and a sample longer
-than one definition of MoonBit may be.
+struct names, enum names and types just below and above the 80 columns where
+`moon fmt` breaks lines, keys that are keywords or hold characters that end a
+line of MoonBit source, places with every kind of value, roots that are not
+objects, both options, and a sample longer than one definition of MoonBit may
+be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
            [--synthetic] [--work DIR] [PATH...]
@@ -74,6 +75,36 @@ def synthetic_samples(directory):
             separators: {"a" + separators: [separators]},
         },
     ]
+    # Places with more than one kind of value, which become enums: their
+    # names, the types in their variants and the arms of their matches cross
+    # 80 columns.
+    # Enums of the same variants are one enum, so each key gets variants of
+    # its own: an object with a key of its own, or arrays of another depth.
+    cases["unions_names"] = [
+        {("u" * n): {f"f{n}": n} for n in lengths},
+        {("u" * n): "x" for n in lengths},
+    ]
+
+    def nested(depth):
+        value = {"a": 1}
+        for _ in range(depth):
+            value = [value]
+        return value
+    cases["unions_deep"] = [
+        {("v" * n): nested(n % 9 + 1) for n in range(60, 90)},
+        {("v" * n): 2.5 for n in range(60, 90)},
+        {("v" * n): None for n in range(60, 90)},
+    ]
+    cases["unions_objects"] = [
+        {("w" * n): {f"b{n}": True} for n in range(5, 70)},
+        {("w" * n): [n] for n in range(5, 70)},
+        {("w" * n): False for n in range(5, 70)},
+    ]
+    cases["unions_every_kind"] = [
+        {"all": [True, 1, "s", [1, None], {"a": 1}, None],
+         "numbers": [3000000000, "x", 123456789012345678901234567890],
+         "fractions": [0.5, "y", [0.10000000000000000001]]},
+    ]
     paths = []
     for name, samples in cases.items():
         for i, sample in enumerate(samples):
@@ -86,6 +117,16 @@ def synthetic_samples(directory):
         for name in ("keys_nullable_optional", "struct_names"):
             path = os.path.join(directory, f"{name}.{options}.json")
             shutil.copy(os.path.join(directory, f"{name}.0.json"), path)
+            paths.append(path)
+    # Roots that are enums, or a tuple struct around one.
+    for name, values in {
+        "root_union": [1, "x", [True]],
+        "root_union_nullable": [{"a": 1}, None, 2],
+    }.items():
+        for i, value in enumerate(values):
+            path = os.path.join(directory, f"{name}.{i}.json")
+            with open(path, "w", encoding="utf-8", newline="\n") as f:
+                json.dump(value, f)
             paths.append(path)
     # Roots that are not objects.
     for name, value in {

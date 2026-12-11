@@ -223,9 +223,9 @@ fn valid_root_name(name : String) -> Bool {
 }
 
 ///|
-/// Gives every record a name, walking the types from the roots in the order
-/// of their fields, so that a struct takes its name from the first place it
-/// is found.
+/// Gives every record and union a name, walking the types from the roots in
+/// the order of their fields, so that a type takes its name from the first
+/// place it is found.
 fn Inference::name_records(
   self : Inference,
   roots : Array[(String, Ty)],
@@ -238,10 +238,8 @@ fn Inference::name_records(
   for root in roots {
     let (name, ty) = root
     match ty {
-      Record(index) => {
-        self.set_name(index, name)
-        self.name_fields(index, taken)
-      }
+      Record(index) => self.name_record(index, name, taken)
+      Union(index) => self.name_union(index, name, name, taken)
       // The root is a tuple struct around this type. Items of an array are
       // named after the root; anything else gets `Value` after its name.
       Array(_) => self.name_ty(ty, name, name, taken)
@@ -251,10 +249,38 @@ fn Inference::name_records(
 }
 
 ///|
-fn Inference::set_name(self : Inference, index : Int32, name : String) -> Unit {
+fn Inference::name_record(
+  self : Inference,
+  index : Int32,
+  name : String,
+  taken : Set[String],
+) -> Unit {
   self.records[index].name = name
-  self.records[index].order = self.named
-  self.named = self.named + 1
+  self.named.push(Record(index))
+  self.name_fields(index, taken)
+}
+
+///|
+/// Names a union and the types in its variants: the items of its arrays as
+/// the items of any array at the place, and its object after the place with
+/// `Object` added, as the union has the name of the place.
+fn Inference::name_union(
+  self : Inference,
+  index : Int32,
+  name : String,
+  seed : String,
+  taken : Set[String],
+) -> Unit {
+  self.unions[index].name = name
+  self.named.push(Union(index))
+  for variant in self.unions[index].variants {
+    let variant_seed = if variant.kind == ObjectKind {
+      seed + "_object"
+    } else {
+      seed
+    }
+    self.name_ty(variant.ty, variant_seed, name, taken)
+  }
 }
 
 ///|
@@ -272,8 +298,13 @@ fn Inference::name_ty(
       if self.records[index].name == "" {
         let name = distinct_type_name(type_name(seed), parent, taken)
         taken.insert(name)
-        self.set_name(index, name)
-        self.name_fields(index, taken)
+        self.name_record(index, name, taken)
+      }
+    Union(index) =>
+      if self.unions[index].name == "" {
+        let name = distinct_type_name(type_name(seed), parent, taken)
+        taken.insert(name)
+        self.name_union(index, name, seed, taken)
       }
     Bool | Int32 | Int64 | Double | String | Json(_) => ()
   }

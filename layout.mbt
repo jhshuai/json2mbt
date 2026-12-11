@@ -5,7 +5,8 @@
 // comma. A comma that ends a line does not count towards the 80 columns.
 //
 // `moon fmt` lays out a broken list of plain names and literals differently,
-// so every group json2mbt writes has an item that is a call or a field access.
+// so every group json2mbt writes has an item that is a call or a field access,
+// except for the arguments of a `Call`, which are short.
 
 ///|
 let line_width : Int32 = 80
@@ -18,6 +19,11 @@ priv enum Doc {
   /// A group whose last columns, such as the ` {` after the parameters of a
   /// function, do not count when deciding whether it fits.
   Header(String, Array[Doc], String, Int32)
+  /// A call of the function that a document gives, with arguments that are
+  /// plain names: `read_array(read_int32())(json, path)`. When it does not
+  /// fit, the arguments go on a line of their own if the function fits on
+  /// the line, else the function is broken and the arguments follow it.
+  Call(Doc, String)
 }
 
 ///|
@@ -26,6 +32,7 @@ fn Doc::flat(self : Doc) -> String {
     Text(text) => text
     Group(open, items, close) | Header(open, items, close, _) =>
       open + items.map(item => item.flat()).join(", ") + close
+    Call(function, arguments) => function.flat() + "(" + arguments + ")"
   }
 }
 
@@ -61,11 +68,26 @@ fn Doc::write(
 ) -> Unit {
   let flat = self.flat()
   let (open, items, close, ignored) = match self {
-    Text(_) => ("", [], "", 0)
+    Text(_) | Call(_) => ("", [], "", 0)
     Group(open, items, close) => (open, items, close, 0)
     Header(open, items, close, ignored) => (open, items, close, ignored)
   }
   match self {
+    Call(function, arguments) if column + columns(flat) > line_width => {
+      let name = function.flat()
+      if column + columns(name) <= line_width {
+        out.write_string(name)
+        out.write_string("(\n")
+        write_spaces(out, indent + 2)
+        out.write_string(arguments)
+        out.write_string(",\n")
+        write_spaces(out, indent)
+        out.write_char(')')
+      } else {
+        function.write(out, column, indent)
+        out.write_string("(\{arguments})")
+      }
+    }
     Group(_) | Header(_) if column + columns(flat) - ignored > line_width &&
       items.length() > 0 => {
       out.write_string(open)
@@ -101,6 +123,26 @@ fn write_line(
   out.write_string(prefix)
   doc.write(out, indent + columns(prefix), indent)
   out.write_char('\n')
+}
+
+///|
+/// Writes an arm of a `match`, `pattern => body`, at `indent`: on one line
+/// when it fits, else with the body on the next line, indented two more
+/// columns, and broken there if it still does not fit.
+fn write_arm(
+  out : StringBuilder,
+  indent : Int32,
+  pattern : String,
+  body : Doc,
+) -> Unit {
+  let head = "\{pattern} => "
+  if indent + columns(head) + columns(body.flat()) <= line_width {
+    write_line(out, indent, head, body)
+  } else {
+    write_spaces(out, indent)
+    out.write_string("\{pattern} =>\n")
+    write_line(out, indent + 2, "", body)
+  }
 }
 
 ///|

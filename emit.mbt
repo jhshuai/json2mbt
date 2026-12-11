@@ -1,6 +1,6 @@
-// Writes the generated MoonBit code: one struct per record with its FromJson
-// and ToJson implementations, one tuple struct per root that is not an
-// object, and the private helpers that the implementations use.
+// Writes the generated MoonBit code: one struct per record and one enum per
+// union, with their FromJson and ToJson implementations, one tuple struct per
+// root that is neither, and the private helpers that the implementations use.
 
 ///|
 /// Which helpers the generated code calls, so that only those are written:
@@ -30,6 +30,7 @@ fn type_doc(inference : Inference, ty : Ty) -> Doc {
     String => Text("String")
     Json(_) => Text("Json")
     Record(index) => Text(inference.records[index].name)
+    Union(index) => Text(inference.unions[index].name)
     Array(item) => Group("Array[", [type_doc(inference, item)], "]")
     Nullable(inner) => optional_doc(type_doc(inference, inner))
   }
@@ -43,6 +44,8 @@ fn optional_doc(doc : Doc) -> Doc {
     Group(open, items, close) => Group(open, items, close + "?")
     Header(open, items, close, ignored) =>
       Header(open, items, close + "?", ignored)
+    // No type is a call.
+    Call(_) => Text(doc.flat() + "?")
   }
 }
 
@@ -64,7 +67,7 @@ fn reader_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("read_double")
     String => leaf("read_string")
     Json(_) => leaf("read_json")
-    Record(_) => leaf("read_value")
+    Record(_) | Union(_) => leaf("read_value")
     Array(item) => {
       uses.use_("read_array")
       Group("read_array(", [reader_doc(item, uses)], ")")
@@ -90,7 +93,7 @@ fn writer_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("write_double")
     String => leaf("write_string")
     Json(_) => leaf("write_json")
-    Record(_) => leaf("write_value")
+    Record(_) | Union(_) => leaf("write_value")
     Array(item) => {
       uses.use_("write_array")
       Group("write_array(", [writer_doc(item, uses)], ")")
@@ -243,6 +246,81 @@ fn Inference::write_record(
 }
 
 ///|
+/// An enum with a variant for each kind of value. Decoding picks the variant
+/// by the kind of the JSON value, and each variant encodes its value as the
+/// type in it does.
+fn Inference::write_union(
+  self : Inference,
+  out : StringBuilder,
+  index : Int32,
+  uses : Uses,
+) -> Unit {
+  let union = self.unions[index]
+  let name = union.name
+  out.write_string("///|\n")
+  if union.root is None {
+    out.write_string("/// Found at \{found_at(union.patterns)}.\n")
+  }
+  out.write_string("#derive(Eq, Debug)\n")
+  out.write_string("pub(all) enum \{name} {\n")
+  for variant in union.variants {
+    if variant.ty is Json(reason) {
+      out.write_string("  /// Json: \{reason}.\n")
+    }
+    write_line(
+      out,
+      2,
+      "",
+      Group("\{variant.kind.variant()}(", [type_doc(self, variant.ty)], ")"),
+    )
+  }
+  out.write_string("}\n\n")
+  // Decoding.
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("FromJson", name, ["json", "path"]))
+  out.write_string("  match json {\n")
+  for variant in union.variants {
+    let read = Call(reader_doc(variant.ty, uses), "json, path")
+    write_arm(
+      out,
+      4,
+      variant.kind.pattern(),
+      Group("\{variant.kind.variant()}(", [read], ")"),
+    )
+  }
+  let expected = join_words(
+    union.variants.map(variant => variant.kind.described()),
+    "or",
+  )
+  write_arm(
+    out,
+    4,
+    "_",
+    Group(
+      "raise path.error(",
+      [Text(string_literal("expected \{expected}"))],
+      ")",
+    ),
+  )
+  out.write_string("  }\n")
+  out.write_string("}\n\n")
+  // Encoding.
+  out.write_string("///|\n")
+  write_line(out, 0, "", impl_header("ToJson", name, ["self"]))
+  out.write_string("  match self {\n")
+  for variant in union.variants {
+    write_arm(
+      out,
+      4,
+      "\{variant.kind.variant()}(value)",
+      Call(writer_doc(variant.ty, uses), "value"),
+    )
+  }
+  out.write_string("  }\n")
+  out.write_string("}\n")
+}
+
+///|
 /// A root whose samples are not objects becomes a tuple struct around the
 /// type of its samples.
 fn Inference::write_wrapper(
@@ -284,23 +362,37 @@ fn Inference::write_code(
     "// Run json2mbt again on the samples instead of changing this file.\n",
   )
   let uses = { names: Set([]), }
-  let written : Set[Int32] = Set([])
-  // Roots first, then every struct in the order it was named.
+  // Roots first, then every struct and enum in the order it was named.
+  let written : Set[String] = Set([])
+  let write = (ty : Ty) => {
+    match ty {
+      Record(index) => {
+        self.write_record(out, index, unknown_keys, uses)
+        written.insert(self.records[index].name)
+      }
+      Union(index) => {
+        self.write_union(out, index, uses)
+        written.insert(self.unions[index].name)
+      }
+      _ => ()
+    }
+  }
   for root in roots {
     out.write_char('\n')
     match root.1 {
-      Record(index) => {
-        self.write_record(out, index, unknown_keys, uses)
-        written.insert(index)
-      }
+      Record(_) | Union(_) => write(root.1)
       ty => self.write_wrapper(out, root.0, ty, uses)
     }
   }
-  for index in self.naming_order() {
-    if !written.contains(index) {
+  for ty in self.named {
+    let name = match ty {
+      Record(index) => self.records[index].name
+      Union(index) => self.unions[index].name
+      _ => continue
+    }
+    if !written.contains(name) {
       out.write_char('\n')
-      self.write_record(out, index, unknown_keys, uses)
-      written.insert(index)
+      write(ty)
     }
   }
   for helper in helpers {
@@ -310,17 +402,4 @@ fn Inference::write_code(
     }
   }
   out.to_string()
-}
-
-///|
-/// The records in the order of their names: the order of `name_records`.
-fn Inference::naming_order(self : Inference) -> Array[Int32] {
-  let order = []
-  for i, record in self.records {
-    if record.name != "" {
-      order.push(i)
-    }
-  }
-  order.sort_by_key(i => self.records[i].order)
-  order
 }

@@ -14,20 +14,22 @@ fn generate_root(
 }
 
 ///|
-/// The struct definitions of the code, without the implementations and the
-/// helpers: the part that shows which types were inferred.
+/// The struct and enum definitions of the code, without the implementations
+/// and the helpers: the part that shows which types were inferred.
 fn structs(code : String) -> String {
   let out = StringBuilder()
   let mut inside = false
   for line in code.split("\n") {
-    if line.has_prefix("pub(all) struct") {
+    if line.has_prefix("pub(all) struct") || line.has_prefix("pub(all) enum") {
       inside = true
     }
     if inside {
       out.write_string(line.to_owned())
       out.write_char('\n')
     }
-    if inside && (line == "}" || line.has_suffix(")")) {
+    // A tuple struct ends where it starts.
+    if inside &&
+      (line == "}" || (!line.has_prefix(" ") && line.has_suffix(")"))) {
       inside = false
       out.write_char('\n')
     }
@@ -156,14 +158,14 @@ test "fractions" {
 }
 
 ///|
-test "values without a single type fall back to Json with a warning" {
+test "values without a type fall back to Json with a warning" {
   inspect(
     warnings_of([
       (
-        #|{"a": null, "b": [], "c": "x", "d": [1, "x", true]}
+        #|{"a": null, "b": []}
       ),
       (
-        #|{"a": null, "b": [], "c": 1, "d": []}
+        #|{"a": null, "b": []}
       ),
     ]),
     content=(
@@ -171,8 +173,172 @@ test "values without a single type fall back to Json with a warning" {
       #|  hint: add a sample where it has a value
       #|warning[only-empty-arrays] at /b: every array here is empty, so the type of its items is unknown; typed as Array[Json]
       #|  hint: add a sample where it has items
-      #|warning[mixed-kinds] at /c: the value here is a number (once) or a string (once); typed as Json until json2mbt supports unions
-      #|warning[mixed-kinds] at /d/*: the value here is a boolean (once), a number (once) or a string (once); typed as Json until json2mbt supports unions
+    ),
+  )
+}
+
+///|
+test "places with several kinds of values become enums" {
+  let generated = generate_root([
+    (
+      #|{"id": 1, "tags": "a", "owner": {"login": "x"}, "v": [[1]], "w": null,
+      #| "big": 123456789012345678901234567890}
+    ),
+    (
+      #|{"id": "x-2", "tags": ["a", "b"], "owner": "nobody", "v": 2.5,
+      #| "w": [true, {"q": 1}, false], "big": "many"}
+    ),
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  id : Id
+      #|  tags : Tags
+      #|  owner : Owner
+      #|  v : V
+      #|  /// `None` when the value is null.
+      #|  w : Array[WItem]?
+      #|  big : Big
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum Id {
+      #|  Number(Int32)
+      #|  String(String)
+      #|}
+      #|
+      #|pub(all) enum Tags {
+      #|  String(String)
+      #|  Array(Array[String])
+      #|}
+      #|
+      #|pub(all) enum Owner {
+      #|  String(String)
+      #|  Object(OwnerObject)
+      #|}
+      #|
+      #|pub(all) struct OwnerObject {
+      #|  login : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum V {
+      #|  Number(Double)
+      #|  Array(Array[Array[Int32]])
+      #|}
+      #|
+      #|pub(all) enum WItem {
+      #|  Bool(Bool)
+      #|  Object(WItemObject)
+      #|}
+      #|
+      #|pub(all) struct WItemObject {
+      #|  q : Int32
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum Big {
+      #|  /// Json: an integer in the samples is beyond Int64.
+      #|  Number(Json)
+      #|  String(String)
+      #|}
+      #|
+      #|
+    ),
+  )
+  // Only the integer beyond Int64 is less precise than it could be.
+  inspect(
+    generated.warnings.map(d => d.to_string()).join("\n"),
+    content=(
+      #|warning[integer-out-of-range] at /big: 123456789012345678901234567890 in s0 at /big is beyond Int64; typed as Json, which keeps every digit
+    ),
+  )
+  // The decoder picks the variant by the kind of the JSON value.
+  let code = generated.code
+  let start = code.find("pub impl @json.FromJson for Id ").unwrap()
+  let end = code.find("\n///|\n/// Found at /tags.").unwrap()
+  inspect(
+    code.unsafe_substring(start~, end~),
+    content=(
+      #|pub impl @json.FromJson for Id with fn from_json(json, path) {
+      #|  match json {
+      #|    Number(_, ..) => Number(read_int32()(json, path))
+      #|    String(_) => String(read_string()(json, path))
+      #|    _ => raise path.error("expected a number or a string")
+      #|  }
+      #|}
+      #|
+      #|///|
+      #|pub impl @json.ToJson for Id with fn to_json(self) {
+      #|  match self {
+      #|    Number(value) => write_int32()(value)
+      #|    String(value) => write_string()(value)
+      #|  }
+      #|}
+      #|
+    ),
+  )
+}
+
+///|
+test "enums of the same variants are one enum, and a root can be one" {
+  let generated = @json2mbt.generate([
+    {
+      name: "Pair",
+      samples: [
+        { label: "a", text: "{\"a\": 1, \"b\": \"x\"}", },
+        { label: "b", text: "{\"a\": \"y\", \"b\": 2}", },
+      ],
+    },
+    {
+      name: "Scalar",
+      samples: [{ label: "c", text: "1", }, { label: "d", text: "\"x\"", }],
+    },
+    {
+      name: "Maybe",
+      samples: [
+        { label: "e", text: "1", },
+        { label: "f", text: "null", },
+        { label: "g", text: "[2]", },
+      ],
+    },
+  ])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Pair {
+      #|  a : A
+      #|  b : A
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum Scalar {
+      #|  Number(Int32)
+      #|  String(String)
+      #|}
+      #|
+      #|pub(all) struct Maybe(MaybeValue?)
+      #|
+      #|pub(all) enum A {
+      #|  Number(Int32)
+      #|  String(String)
+      #|}
+      #|
+      #|pub(all) enum MaybeValue {
+      #|  Number(Int32)
+      #|  Array(Array[Int32])
+      #|}
+      #|
+      #|
     ),
   )
 }

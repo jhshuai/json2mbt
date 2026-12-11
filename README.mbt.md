@@ -133,9 +133,10 @@ All samples of a type are read together, and every place in them (the root,
 | strings                                       | `String`                          |
 | arrays                                        | `Array[T]` of the type of their items |
 | objects                                       | a struct, with a field per key    |
+| several kinds, such as numbers and strings    | an enum with a variant per kind   |
 | also `null`                                   | `T?`                              |
 | a key missing from some objects               | a field `T?`, or `T??` if it is also null |
-| only `null`, only `[]`, or several kinds      | `Json`, with a warning            |
+| only `null`, or only `[]`                     | `Json`, with a warning            |
 
 Numbers are taken by their exact decimal value. `1.0` and `1e2` count as
 fractions, and a place where an integer is beyond 2^53 and other numbers have
@@ -147,18 +148,48 @@ their digits, and decoded from the text of the number, which the parser of
 the decoder takes integers only below 2^53, and fails on others rather than
 guess.
 
-Objects with the same keys and types, wherever they are, share one struct.
+A place where the samples have more than one kind of value gets an enum with
+a variant for each kind, named after the kind and holding the type of the
+values of that kind. In a listing of reddit posts in the corpus described
+below (`misc/29f47.json`), `edited` is `false` or the time of the edit:
+
+```text
+pub(all) enum Edited {
+  Bool(Bool)
+  Number(Double)
+}
+
+pub impl @json.FromJson for Edited with fn from_json(json, path) {
+  match json {
+    True | False => Bool(read_bool()(json, path))
+    Number(_, ..) => Number(read_double()(json, path))
+    _ => raise path.error("expected a boolean or a number")
+  }
+}
+```
+
+The variants are `Bool`, `Number`, `String`, `Array` and `Object`, at most one
+of each, so the decoder picks the variant by the kind of the JSON value and
+never has to guess. The struct of an `Object` variant is named after the place
+with `Object` added, as the enum has the name of the place. Two objects of
+different shapes at one place are still one struct, with a field per key
+seen in any of them.
+
+Objects with the same keys and types, wherever they are, share one struct, and
+enums with the same variants share one enum.
 A struct is named after its key (`plan` gives `Plan`); the items of an array
 after the singular of its key (`labels` gives `Label`, `people` gives
 `Person`). A name that is taken gets the name of its parent in front, then a
 number. Fields are the keys in snake case (`htmlUrl` gives `html_url`); a
 keyword gets a `_` at the end and a key that starts with a digit one in front,
 and the key is in a comment wherever the name differs. A root that is not an
-object is a tuple struct, such as `pub(all) struct Users(Array[User])`.
+object is a tuple struct, such as `pub(all) struct Users(Array[User])`, and a
+root with several kinds of values is an enum, or a tuple struct around one if
+it is also `null`.
 
 Decoders fail with a `JsonDecodeError` and its path on a value that does not
-fit, such as a missing key, `null` where none was seen, or `1.5` for an
-`Int32`. Keys that no sample had go into the field `extra`, and come back
+fit, such as a missing key, `null` where none was seen, `1.5` for an
+`Int32`, or a string where an enum has no `String` variant. Keys that no sample had go into the field `extra`, and come back
 when encoding, unless `--reject-unknown-keys` makes them an error.
 
 ## What "the same JSON value" means
@@ -190,9 +221,8 @@ sample, its line and column or the JSON Pointer of the place, and often a hint.
 | `round-trip`           | a sample would not come back unchanged (a bug in json2mbt) |
 | `cannot-read`, `invalid-utf8`, `cannot-write` | the command cannot read a sample or write a file |
 
-Warnings (`only-null`, `only-empty-arrays`, `mixed-kinds`,
-`integer-out-of-range`, `inexact-number`) say where a place became `Json`, and
-why. A byte order mark at the start of a sample is skipped.
+Warnings (`only-null`, `only-empty-arrays`, `integer-out-of-range`,
+`inexact-number`) say where a place became `Json`, and why. A byte order mark at the start of a sample is skipped.
 
 ## The library
 
@@ -251,6 +281,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 
 - inference of `Bool`, `Int32`, `Int64`, `Double`, `String`, arrays, structs,
   nullable and optional fields, with `Json` and a warning where no type fits;
+- enums for places with several kinds of values, a variant per kind;
 - exact numbers: no type is chosen that would round a number of a sample;
 - one struct for objects of the same shape, and names that are valid,
   distinct and readable for any key;
@@ -260,7 +291,8 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 
 Not implemented yet:
 
-- enums for places with several kinds of values, which are `Json` now;
+- enums told apart by a key such as `"type"`, for objects of several shapes at
+  one place, which now become one struct with a field per key seen;
 - objects used as maps, with keys such as ids, which now become a struct with
   a field per key seen;
 - string formats such as dates, which stay `String`;
@@ -284,15 +316,16 @@ python3 tools/check_generated.py --target native --synthetic \
 (`test/inputs/json`), at a pinned commit, and checks each against the SHA-256 in
 `tools/quicktype-corpus.sha256`. They are mostly API responses and data sets
 of many kinds, the largest about 600 KB. `--synthetic` adds samples made for
-the edges of the generated code: keys and struct names just below and above
-the 80 columns where `moon fmt` breaks lines, keys that are keywords or hold
-characters that end a line of MoonBit source (U+2028 and U+2029), roots that
-are not objects, both options, and a sample longer than moonc accepts in one
-definition.
+the edges of the generated code: keys, struct names and enum names just below
+and above the 80 columns where `moon fmt` breaks lines, keys that are keywords
+or hold characters that end a line of MoonBit source (U+2028 and U+2029),
+places with every kind of value, roots that are not objects, both options, and
+a sample longer than moonc accepts in one definition.
 
 CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
-accepts all 220 files, and the code for every one of them, and for the 16
-synthetic cases, passes the three checks.
+accepts all 220 files, and the code for every one of them, and for the 22
+synthetic roots, passes the three checks. 28 of the files have places with
+several kinds of values, which give 165 enums.
 
 ## Development
 

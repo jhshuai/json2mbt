@@ -79,6 +79,20 @@ fn Inference::round_trip(
       } else {
         self.round_trip(inner, json, path, unknown_keys)
       }
+    Union(index) => {
+      let variants = self.unions[index].variants
+      let kind = kind_of(json)
+      for variant in variants {
+        if kind == Some(variant.kind) {
+          return self.round_trip(variant.ty, json, path, unknown_keys)
+        }
+      }
+      let expected = join_words(
+        variants.map(variant => variant.kind.described()),
+        "or",
+      )
+      raise Mismatch(path, "expected \{expected}")
+    }
     Record(index) => {
       guard json is Object(object) else {
         raise Mismatch(path, "expected an object")
