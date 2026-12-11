@@ -233,6 +233,24 @@ test "the model of the generated code catches a type that does not fit" {
       #|]
     ),
   )
+  // Any key goes into a map, also when unknown keys are rejected.
+  assert_true(
+    inference.verify(
+      MapOf(Int32),
+      @json.parse("{\"x\": 1, \"y\": 2}"),
+      "s",
+      Reject,
+    )
+    is None,
+  )
+  debug_inspect(
+    inference
+    .verify(MapOf(Int32), @json.parse("{\"x\": 1, \"y\": \"z\"}"), "s", Keep)
+    .map(d => d.pointer),
+    content=(
+      #|Some("/y")
+    ),
+  )
   // Int64 keeps every digit; Double rounds, which `difference` sees.
   let big = @json.parse("9007199254740993", preserve_number_repr=true)
   assert_true(inference.verify(Int64, big, "s", Keep) is None)

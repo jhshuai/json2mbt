@@ -319,6 +319,25 @@ let helpers : Array[(String, String)] = [
     ),
   ),
   (
+    "read_map",
+    (
+      #|///|
+      #|fn[T] read_map(
+      #|  read : (Json, @json.DecodeContext) -> T raise @json.JsonDecodeError,
+      #|) -> (Json, @json.DecodeContext) -> Map[String, T] raise @json.JsonDecodeError {
+      #|  (json, path) => {
+      #|    guard json is Object(object) else { raise path.error("expected an object") }
+      #|    let result = Map([])
+      #|    for key, value in object {
+      #|      result[key] = read(value, path.add_key(key))
+      #|    }
+      #|    result
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
     "write_bool",
     (
       #|///|
@@ -409,6 +428,23 @@ let helpers : Array[(String, String)] = [
       #|      None => Json::null()
       #|      Some(value) => write(value)
       #|    }
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
+    "write_map",
+    (
+      #|///|
+      #|/// Writes the keys in the order of the map: the order they were read in.
+      #|fn[T] write_map(write : (T) -> Json) -> (Map[String, T]) -> Json {
+      #|  values => {
+      #|    let object = Map([])
+      #|    for key, value in values {
+      #|      object[key] = write(value)
+      #|    }
+      #|    Json::object(object)
       #|  }
       #|}
       #|

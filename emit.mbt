@@ -32,6 +32,8 @@ fn type_doc(inference : Inference, ty : Ty) -> Doc {
     Record(index) => Text(inference.records[index].name)
     Union(index) => Text(inference.unions[index].name)
     Array(item) => Group("Array[", [type_doc(inference, item)], "]")
+    MapOf(value) =>
+      Group("Map[", [Text("String"), type_doc(inference, value)], "]")
     Nullable(inner) => optional_doc(type_doc(inference, inner))
   }
 }
@@ -72,6 +74,10 @@ fn reader_doc(ty : Ty, uses : Uses) -> Doc {
       uses.use_("read_array")
       Group("read_array(", [reader_doc(item, uses)], ")")
     }
+    MapOf(value) => {
+      uses.use_("read_map")
+      Group("read_map(", [reader_doc(value, uses)], ")")
+    }
     Nullable(inner) => {
       uses.use_("read_nullable")
       Group("read_nullable(", [reader_doc(inner, uses)], ")")
@@ -97,6 +103,10 @@ fn writer_doc(ty : Ty, uses : Uses) -> Doc {
     Array(item) => {
       uses.use_("write_array")
       Group("write_array(", [writer_doc(item, uses)], ")")
+    }
+    MapOf(value) => {
+      uses.use_("write_map")
+      Group("write_map(", [writer_doc(value, uses)], ")")
     }
     Nullable(inner) => {
       uses.use_("write_nullable")

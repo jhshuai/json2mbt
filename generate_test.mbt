@@ -5,12 +5,18 @@ fn generate_root(
   texts : Array[String],
   unknown_keys~ : @json2mbt.UnknownKeys = Keep,
   integers~ : @json2mbt.Integers = Smallest,
+  maps~ : Array[String] = [],
 ) -> @json2mbt.Generated raise @json2mbt.GenerateError {
   let samples = texts.mapi((i, text) => @json2mbt.Sample::{
     label: "s\{i}",
     text,
   })
-  @json2mbt.generate([{ name: "Root", samples, }], unknown_keys~, integers~)
+  @json2mbt.generate(
+    [{ name: "Root", samples, }],
+    unknown_keys~,
+    integers~,
+    maps~,
+  )
 }
 
 ///|
@@ -282,6 +288,95 @@ test "places with several kinds of values become enums" {
       #|    String(value) => write_string()(value)
       #|  }
       #|}
+      #|
+    ),
+  )
+}
+
+///|
+test "objects whose keys are data become maps" {
+  let samples = [
+    (
+      #|{"rates": {"USD": 1.0, "EUR": 0.92},
+      #| "users": {"17": {"name": "a"}, "42": {"name": "b", "admin": true}},
+      #| "codes": {"200": "OK"}, "empty": {}, "v": {"1": 2}}
+    ),
+    (
+      #|{"rates": {"JPY": 151.5}, "users": {},
+      #| "codes": {"404": "Not Found", "500": null}, "empty": {}, "v": "x"}
+    ),
+  ]
+  let generated = generate_root(samples, maps=["/rates", "/empty"])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  rates : Map[String, Double]
+      #|  users : Map[String, User]
+      #|  codes : Map[String, String?]
+      #|  empty : Map[String, Json]
+      #|  v : V
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct User {
+      #|  name : String
+      #|  /// `None` when the key is missing.
+      #|  admin : Bool?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum V {
+      #|  String(String)
+      #|  Object(Map[String, Int32])
+      #|}
+      #|
+      #|
+    ),
+  )
+  inspect(
+    generated.warnings.map(d => d.to_string()).join("\n"),
+    content=(
+      #|warning[only-empty-objects] at /empty: every object here is empty, so the type of its values is unknown; typed as Map[String, Json]
+      #|  hint: add a sample where it has keys
+    ),
+  )
+  assert_true(
+    generated.code.contains(
+      "    rates: fields.required(\"rates\", read_map(read_double())),\n",
+    ),
+  )
+  // A place given as a map must have objects. The values of the map at
+  // /rates are at /rates/*, not under each currency.
+  inspect(
+    try generate_root(samples, maps=["/nope", "/rates/USD", "/rates"]) catch {
+      GenerateError(found) => found.map(d => d.to_string()).join("\n")
+    } noraise {
+      _ => "no error"
+    },
+    content=(
+      #|error[invalid-map]: "/nope" is given as a map, but no object of the samples is at that place
+      #|  hint: give the place as a JSON Pointer from the root, with * for any array index or key of a map, such as /items/*/scores
+      #|error[invalid-map]: "/rates/USD" is given as a map, but no object of the samples is at that place
+      #|  hint: give the place as a JSON Pointer from the root, with * for any array index or key of a map, such as /items/*/scores
+    ),
+  )
+  // The root itself can be a map.
+  let root = generate_root(["{\"a1\": 1, \"b2\": [2]}"], maps=[""])
+  inspect(
+    structs(root.code),
+    content=(
+      #|pub(all) struct Root(Map[String, RootItem])
+      #|
+      #|pub(all) enum RootItem {
+      #|  Number(Int32)
+      #|  Array(Array[Int32])
+      #|}
+      #|
       #|
     ),
   )

@@ -79,6 +79,21 @@ fn Inference::round_trip(
       } else {
         self.round_trip(inner, json, path, unknown_keys)
       }
+    MapOf(value_ty) => {
+      guard json is Object(object) else {
+        raise Mismatch(path, "expected an object")
+      }
+      let result : Map[String, Json] = Map([])
+      for key, value in object {
+        result[key] = self.round_trip(
+          value_ty,
+          value,
+          Key(path, key),
+          unknown_keys,
+        )
+      }
+      Json::object(result)
+    }
     Union(index) => {
       let variants = self.unions[index].variants
       let kind = kind_of(json)

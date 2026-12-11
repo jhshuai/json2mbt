@@ -20,6 +20,12 @@ let usage : String =
   #|                         had, instead of keeping it in a field `extra`
   #|  --int64                use Int64 for every integer, not only for those
   #|                         beyond Int32
+  #|  --map POINTER          type the objects at POINTER as Map[String, T], for
+  #|                         objects whose keys are data such as names of
+  #|                         currencies; POINTER is a JSON Pointer with * for
+  #|                         any array index or key of a map, such as
+  #|                         /items/*/scores. Objects whose keys all start with
+  #|                         a digit are maps anyway. May be given more than once
   #|  --help                 print this help
   #|
   #|Put the code and the test in a package of their own: they define private
@@ -77,6 +83,7 @@ fn run(
   let mut test_output = None
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
+  let maps = []
   let mut i = 0
   let value_of = (option : String) => {
     if i + 1 >= arguments.length() {
@@ -103,6 +110,11 @@ fn run(
       "--test" =>
         match value_of(argument) {
           Ok(path) => test_output = Some(path)
+          Err(outcome) => return outcome
+        }
+      "--map" =>
+        match value_of(argument) {
+          Ok(pointer) => maps.push(pointer)
           Err(outcome) => return outcome
         }
       "--reject-unknown-keys" => unknown_keys = Reject
@@ -163,7 +175,7 @@ fn run(
   if problems.to_string() != "" {
     return { stdout: "", stderr: problems.to_string(), files: [], status: 1, }
   }
-  let generated = @json2mbt.generate(roots, unknown_keys~, integers~) catch {
+  let generated = @json2mbt.generate(roots, unknown_keys~, integers~, maps~) catch {
     GenerateError(diagnostics) =>
       return { stdout: "", stderr: render(diagnostics), files: [], status: 1, }
   }

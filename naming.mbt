@@ -240,9 +240,10 @@ fn Inference::name_records(
     match ty {
       Record(index) => self.name_record(index, name, taken)
       Union(index) => self.name_union(index, name, name, taken)
-      // The root is a tuple struct around this type. Items of an array are
-      // named after the root; anything else gets `Value` after its name.
-      Array(_) => self.name_ty(ty, name, name, taken)
+      // The root is a tuple struct around this type. Items of an array and
+      // values of a map are named after the root; anything else gets `Value`
+      // after its name.
+      Array(_) | MapOf(_) => self.name_ty(ty, name, name, taken)
       _ => self.name_ty(ty, name + "Value", name, taken)
     }
   }
@@ -261,9 +262,10 @@ fn Inference::name_record(
 }
 
 ///|
-/// Names a union and the types in its variants: the items of its arrays as
-/// the items of any array at the place, and its object after the place with
-/// `Object` added, as the union has the name of the place.
+/// Names a union and the types in its variants: the items of its arrays and
+/// the values of its maps as those of any array or map at the place, and its
+/// struct after the place with `Object` added, as the union has the name of
+/// the place.
 fn Inference::name_union(
   self : Inference,
   index : Int32,
@@ -274,7 +276,7 @@ fn Inference::name_union(
   self.unions[index].name = name
   self.named.push(Union(index))
   for variant in self.unions[index].variants {
-    let variant_seed = if variant.kind == ObjectKind {
+    let variant_seed = if variant.ty is Record(_) {
       seed + "_object"
     } else {
       seed
@@ -292,7 +294,9 @@ fn Inference::name_ty(
   taken : Set[String],
 ) -> Unit {
   match ty {
-    Array(item) => self.name_ty(item, item_seed(seed), parent, taken)
+    // Items of arrays and values of maps are named after the singular.
+    Array(item) | MapOf(item) =>
+      self.name_ty(item, item_seed(seed), parent, taken)
     Nullable(inner) => self.name_ty(inner, seed, parent, taken)
     Record(index) =>
       if self.records[index].name == "" {

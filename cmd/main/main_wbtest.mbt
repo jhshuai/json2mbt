@@ -58,6 +58,36 @@ test "help and argument errors" {
 }
 
 ///|
+test "--map makes the objects at a place maps" {
+  let files = [("prices.json", "{\"rates\": {\"USD\": 1.0, \"EUR\": 0.92}}")]
+  let fields = (outcome : Outcome) => {
+    outcome.stdout
+    .split("\n")
+    .filter(line => line.has_prefix("  rates : "))
+    .map(line => line.to_owned())
+    .collect()
+    .join("\n")
+  }
+  inspect(fields(run_on(["prices.json"], files)), content="  rates : Rates")
+  inspect(
+    fields(run_on(["--map", "/rates", "prices.json"], files)),
+    content="  rates : Map[String, Double]",
+  )
+  let wrong = run_on(["--map", "/rate", "prices.json"], files)
+  inspect(wrong.status, content="1")
+  inspect(
+    wrong.stderr.split("\n").next().unwrap(),
+    content=(
+      #|error[invalid-map]: "/rate" is given as a map, but no object of the samples is at that place
+    ),
+  )
+  inspect(
+    run_on(["prices.json", "--map"], files).stderr.split("\n").next().unwrap(),
+    content="error: --map needs a value",
+  )
+}
+
+///|
 test "the type is named after the first file unless --name is given" {
   let files = [
     ("samples/github-issue.json", "{\"id\": 1}"),

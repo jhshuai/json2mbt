@@ -71,6 +71,12 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
                          had, instead of keeping it in a field `extra`
   --int64                use Int64 for every integer, not only for those
                          beyond Int32
+  --map POINTER          type the objects at POINTER as Map[String, T], for
+                         objects whose keys are data such as names of
+                         currencies; POINTER is a JSON Pointer with * for
+                         any array index or key of a map, such as
+                         /items/*/scores. Objects whose keys all start with
+                         a digit are maps anyway. May be given more than once
 ```
 
 Several `--name` groups make several types in one file, which share the
@@ -133,6 +139,7 @@ All samples of a type are read together, and every place in them (the root,
 | strings                                       | `String`                          |
 | arrays                                        | `Array[T]` of the type of their items |
 | objects                                       | a struct, with a field per key    |
+| objects whose keys are data, such as ids      | `Map[String, T]` of the type of their values |
 | several kinds, such as numbers and strings    | an enum with a variant per kind   |
 | also `null`                                   | `T?`                              |
 | a key missing from some objects               | a field `T?`, or `T??` if it is also null |
@@ -175,6 +182,24 @@ with `Object` added, as the enum has the name of the place. Two objects of
 different shapes at one place are still one struct, with a field per key
 seen in any of them.
 
+Objects whose keys are data rather than names, such as ids or names of
+currencies, are maps, `Map[String, T]`, where `T` fits the values under every
+key. Objects are maps where every key seen starts with a digit, as ids, dates,
+versions and HTTP status codes do and names of fields do not, and at the
+places given with `--map`:
+
+```text
+$ json2mbt --map /rates prices.json     # {"rates": {"USD": 1.0, "EUR": 0.92}}
+pub(all) struct Prices {
+  rates : Map[String, Double]
+```
+
+A place is a JSON Pointer from the root, with `*` for any array index or key
+of a map: the values of the map at `/rates` are at `/rates/*`. A `--map` place
+where the samples have no object is an error, as it is likely a typo. Git Bash
+on Windows turns an argument such as `/rates` into a path of its own unless
+`MSYS_NO_PATHCONV=1` is set.
+
 Objects with the same keys and types, wherever they are, share one struct, and
 enums with the same variants share one enum.
 A struct is named after its key (`plan` gives `Plan`); the items of an array
@@ -216,13 +241,15 @@ sample, its line and column or the JSON Pointer of the place, and often a hint.
 | `duplicate-key`        | an object has a key twice; readers of JSON disagree on which one counts |
 | `too-deep`             | nesting deeper than 128 arrays and objects                 |
 | `invalid-name`         | a `--name` that cannot name a struct, or one given twice   |
+| `invalid-map`          | a `--map` place where the samples have no object           |
 | `no-samples`           | a type without samples                                     |
 | `too-large`            | a definition would take more than 16,000 lines, near the limit of moonc |
 | `round-trip`           | a sample would not come back unchanged (a bug in json2mbt) |
 | `cannot-read`, `invalid-utf8`, `cannot-write` | the command cannot read a sample or write a file |
 
-Warnings (`only-null`, `only-empty-arrays`, `integer-out-of-range`,
-`inexact-number`) say where a place became `Json`, and why. A byte order mark at the start of a sample is skipped.
+Warnings (`only-null`, `only-empty-arrays`, `only-empty-objects`,
+`integer-out-of-range`, `inexact-number`) say where a place became `Json`, and
+why. A byte order mark at the start of a sample is skipped.
 
 ## The library
 
@@ -270,8 +297,8 @@ test "samples that cannot be typed safely" {
 ```
 
 `generate` takes the roots, each a name and its samples, and the options
-`unknown_keys` (`Keep` or `Reject`) and `integers` (`Smallest` or
-`AlwaysInt64`). It gives the code, the test file and the warnings, or raises
+`unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
+`AlwaysInt64`) and `maps` (the places of `--map`). It gives the code, the test file and the warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does.
 
@@ -282,6 +309,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 - inference of `Bool`, `Int32`, `Int64`, `Double`, `String`, arrays, structs,
   nullable and optional fields, with `Json` and a warning where no type fits;
 - enums for places with several kinds of values, a variant per kind;
+- maps for objects whose keys all start with a digit, or at a place given;
 - exact numbers: no type is chosen that would round a number of a sample;
 - one struct for objects of the same shape, and names that are valid,
   distinct and readable for any key;
@@ -293,8 +321,8 @@ Not implemented yet:
 
 - enums told apart by a key such as `"type"`, for objects of several shapes at
   one place, which now become one struct with a field per key seen;
-- objects used as maps, with keys such as ids, which now become a struct with
-  a field per key seen;
+- telling maps from structs by more than the first character of the keys:
+  objects keyed by names, such as currencies, are maps only when given;
 - string formats such as dates, which stay `String`;
 - reading samples from the standard input, or several values from one file
   (JSON Lines).
@@ -319,13 +347,14 @@ of many kinds, the largest about 600 KB. `--synthetic` adds samples made for
 the edges of the generated code: keys, struct names and enum names just below
 and above the 80 columns where `moon fmt` breaks lines, keys that are keywords
 or hold characters that end a line of MoonBit source (U+2028 and U+2029),
-places with every kind of value, roots that are not objects, both options, and
-a sample longer than moonc accepts in one definition.
+places with every kind of value, maps, roots that are not objects, both
+options, and a sample longer than moonc accepts in one definition.
 
 CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
-accepts all 220 files, and the code for every one of them, and for the 22
+accepts all 220 files, and the code for every one of them, and for the 26
 synthetic roots, passes the three checks. 28 of the files have places with
-several kinds of values, which give 165 enums.
+several kinds of values, which give 165 enums, and 17 have maps, such as the
+responses of OpenAPI descriptions, keyed by HTTP status codes.
 
 ## Development
 

@@ -22,10 +22,16 @@ pub struct Generated {
 /// Samples that are not strict JSON, such as an object with a key twice, are
 /// rejected, and so are root names that cannot name a struct. Every error is
 /// reported, not only the first one.
+///
+/// `maps` are places whose objects are maps, `Map[String, T]`, rather than
+/// structs, given as JSON Pointers from the root of every root type, with
+/// `*` for any array index or key of a map, such as `/items/*/scores`. Objects
+/// whose keys all start with a digit are maps without being given.
 pub fn generate(
   roots : Array[Root],
   unknown_keys~ : UnknownKeys = Keep,
   integers~ : Integers = Smallest,
+  maps~ : Array[String] = [],
 ) -> Generated raise GenerateError {
   let errors = []
   let names : Set[String] = Set([])
@@ -81,7 +87,7 @@ pub fn generate(
   if errors.length() > 0 {
     raise GenerateError(errors)
   }
-  let inference = Inference::new(integers)
+  let inference = Inference::new(integers, maps~)
   let types = parsed.map(root => {
     let (name, samples) = root
     let node = Node::new("")
@@ -90,6 +96,17 @@ pub fn generate(
     }
     (name, inference.resolve(node, root=name))
   })
+  for pattern, found in inference.maps {
+    if !found {
+      errors.push(
+        error_at(
+          "invalid-map",
+          "\{quote(pattern)} is given as a map, but no object of the samples is at that place",
+          hint="give the place as a JSON Pointer from the root, with * for any array index or key of a map, such as /items/*/scores",
+        ),
+      )
+    }
+  }
   inference.name_records(types)
   for i, root in parsed {
     for sample in root.1 {

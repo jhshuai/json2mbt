@@ -15,9 +15,9 @@ Anything else is: json2mbt crashing, or code that fails one of the checks.
 --synthetic adds samples made for the edges of the generated code: keys,
 struct names, enum names and types just below and above the 80 columns where
 `moon fmt` breaks lines, keys that are keywords or hold characters that end a
-line of MoonBit source, places with every kind of value, roots that are not
-objects, both options, and a sample longer than one definition of MoonBit may
-be.
+line of MoonBit source, places with every kind of value, maps, roots that are
+not objects, both options, and a sample longer than one definition of MoonBit
+may be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
            [--synthetic] [--work DIR] [PATH...]
@@ -105,6 +105,19 @@ def synthetic_samples(directory):
          "numbers": [3000000000, "x", 123456789012345678901234567890],
          "fractions": [0.5, "y", [0.10000000000000000001]]},
     ]
+    # Objects whose keys all start with a digit, which become maps: of long
+    # names, inside each other and inside enums.
+    cases["maps_names"] = [
+        {("m" * n): {str(k): {f"f{n}": k} for k in range(2)} for n in lengths},
+    ]
+    cases["maps_nested"] = [
+        {"m": {"1": {"2": [{"3": 1.5}, None]}, "4": {}}, "n": {"2024-01-01": [1]}},
+        {"m": {"5": {"6": []}}, "n": {"2024-01-02": [3000000000]}},
+    ]
+    cases["maps_in_unions"] = [
+        {("q" * n): {"1": {f"g{n}": n}} for n in range(5, 80)},
+        {("q" * n): [n] for n in range(5, 80)},
+    ]
     paths = []
     for name, samples in cases.items():
         for i, sample in enumerate(samples):
@@ -122,6 +135,7 @@ def synthetic_samples(directory):
     for name, values in {
         "root_union": [1, "x", [True]],
         "root_union_nullable": [{"a": 1}, None, 2],
+        "root_map": [{"1": {"a": 1}, "2": {"a": 2, "b": None}}, {"3": {"a": 3}}],
     }.items():
         for i, value in enumerate(values):
             path = os.path.join(directory, f"{name}.{i}.json")

@@ -1,8 +1,9 @@
 // Inference runs in two steps. `Node::add` folds every value found at one
 // place of the samples into a `Node`: how often each kind of value occurred,
 // and for objects and arrays, the nodes of their contents. `Inference::resolve`
-// then turns the nodes into types: a struct, an enum where there is more than
-// one kind of value, and `Json` with a warning where no type fits.
+// then turns the nodes into types: a struct, a map where the keys of objects
+// are data rather than names, an enum where there is more than one kind of
+// value, and `Json` with a warning where no type fits.
 
 ///|
 /// A place in one sample, turned into a JSON Pointer only when a diagnostic
@@ -65,7 +66,7 @@ priv struct Example {
 
 ///|
 /// Everything seen at one place of the samples. `pattern` is the place as a
-/// JSON Pointer where `*` stands for any array index.
+/// JSON Pointer where `*` stands for any array index or key of a map.
 priv struct Node {
   pattern : String
   mut values : Int32
@@ -148,14 +149,7 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
     Array(items) => {
       self.arrays = self.arrays + 1
       if items.length() > 0 {
-        let node = match self.items {
-          Some(node) => node
-          None => {
-            let node = Node::new(self.pattern + "/*")
-            self.items = Some(node)
-            node
-          }
-        }
+        let node = self.items_node()
         for i, item in items {
           node.add(item, Index(path, i), label)
         }
@@ -164,23 +158,75 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
     Object(object) => {
       self.objects = self.objects + 1
       for key, value in object {
-        let field = match self.field_index.get(key) {
-          Some(i) => self.fields[i]
-          None => {
-            let field = {
-              key,
-              node: Node::new(self.pattern + "/" + pointer_token(key)),
-              present: 0,
-            }
-            self.field_index[key] = self.fields.length()
-            self.fields.push(field)
-            field
-          }
-        }
+        let field = self.field(key)
         field.present = field.present + 1
         field.node.add(value, Key(path, key), label)
       }
     }
+  }
+}
+
+///|
+/// The node of the items of the arrays seen here.
+fn Node::items_node(self : Node) -> Node {
+  match self.items {
+    Some(node) => node
+    None => {
+      let node = Node::new(self.pattern + "/*")
+      self.items = Some(node)
+      node
+    }
+  }
+}
+
+///|
+/// The field of the objects seen here with the key.
+fn Node::field(self : Node, key : String) -> FieldNode {
+  match self.field_index.get(key) {
+    Some(i) => self.fields[i]
+    None => {
+      let field = {
+        key,
+        node: Node::new(self.pattern + "/" + pointer_token(key)),
+        present: 0,
+      }
+      self.field_index[key] = self.fields.length()
+      self.fields.push(field)
+      field
+    }
+  }
+}
+
+///|
+/// Folds everything seen at `other` into the node, as if its values had been
+/// found here. The values of a map, found under many keys, become one node
+/// this way.
+fn Node::absorb(self : Node, other : Node) -> Unit {
+  self.values = self.values + other.values
+  self.nulls = self.nulls + other.nulls
+  self.bools = self.bools + other.bools
+  self.numbers = self.numbers + other.numbers
+  self.int64s = self.int64s + other.int64s
+  self.fractions = self.fractions + other.fractions
+  if self.beyond_double is None {
+    self.beyond_double = other.beyond_double
+  }
+  if self.huge is None {
+    self.huge = other.huge
+  }
+  if self.inexact is None {
+    self.inexact = other.inexact
+  }
+  self.strings = self.strings + other.strings
+  self.arrays = self.arrays + other.arrays
+  if other.items is Some(items) {
+    self.items_node().absorb(items)
+  }
+  self.objects = self.objects + other.objects
+  for field in other.fields {
+    let mine = self.field(field.key)
+    mine.present = mine.present + field.present
+    mine.node.absorb(field.node)
   }
 }
 
@@ -200,6 +246,8 @@ priv enum Ty {
   Nullable(Ty)
   /// A struct, by its index in `Inference::records`.
   Record(Int32)
+  /// `Map[String, T]`, for objects whose keys are data, such as ids.
+  MapOf(Ty)
   /// An enum with a variant for each kind of value, by its index in
   /// `Inference::unions`.
   Union(Int32)
@@ -306,6 +354,8 @@ priv struct Field {
 ///|
 priv struct Inference {
   integers : Integers
+  /// The places given as maps, and whether objects were found there.
+  maps : Map[String, Bool]
   records : Array[Record]
   /// Records by the text of their fields, to give one struct to objects of the
   /// same shape.
@@ -320,9 +370,10 @@ priv struct Inference {
 }
 
 ///|
-fn Inference::new(integers : Integers) -> Inference {
+fn Inference::new(integers : Integers, maps~ : Array[String] = []) -> Inference {
   {
     integers,
+    maps: Map::from_iter(maps.iter().map(pattern => (pattern, false))),
     records: [],
     by_signature: Map([]),
     unions: [],
@@ -411,8 +462,48 @@ fn Inference::resolve_kind(
     NumberKind => self.resolve_number(node)
     StringKind => String
     ArrayKind => Array(self.resolve_items(node))
-    ObjectKind => Record(self.resolve_record(node, root))
+    ObjectKind =>
+      if self.is_map(node) {
+        MapOf(self.resolve_values(node))
+      } else {
+        Record(self.resolve_record(node, root))
+      }
   }
+}
+
+///|
+/// Whether the objects seen at `node` are maps rather than structs: the place
+/// was given as a map, or every key seen there starts with a digit, as ids,
+/// dates, versions and HTTP status codes do, and names of fields do not.
+fn Inference::is_map(self : Inference, node : Node) -> Bool {
+  if self.maps.contains(node.pattern) {
+    self.maps[node.pattern] = true
+    return true
+  }
+  node.fields.length() > 0 &&
+  node.fields
+  .iter()
+  .all(field => field.key.get_char(0) is Some(c) && is_ascii_digit(c))
+}
+
+///|
+/// The type of the values of the maps seen at `node`: the values under every
+/// key, folded into one node.
+fn Inference::resolve_values(self : Inference, node : Node) -> Ty {
+  let values = Node::new(node.pattern + "/*")
+  for field in node.fields {
+    values.absorb(field.node)
+  }
+  if values.values == 0 {
+    self.warn(
+      "only-empty-objects",
+      node.pattern,
+      "every object here is empty, so the type of its values is unknown; typed as Map[String, Json]",
+      hint="add a sample where it has keys",
+    )
+    return Json("every object in the samples was empty")
+  }
+  self.resolve(values)
 }
 
 ///|
@@ -563,6 +654,7 @@ fn ty_signature(ty : Ty) -> String {
     Json(reason) => "Json(\{quote(reason)})"
     Array(item) => "Array[\{ty_signature(item)}]"
     Nullable(inner) => "Nullable[\{ty_signature(inner)}]"
+    MapOf(value) => "Map[\{ty_signature(value)}]"
     Record(index) => "Record[\{index}]"
     Union(index) => "Union[\{index}]"
   }
