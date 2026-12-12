@@ -528,6 +528,28 @@ the code, the test file, a JSON Schema of each root and the warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does, with `item=true` for a file of JSON Lines.
 
+## The playground
+
+`playground/` is a page that runs json2mbt in the browser. The samples and
+options are on one side, and on the other, as you type, the code, the test,
+the schema, and the errors and warnings. A button keeps the schema to widen
+the type with new samples. The module `jhshuai/json2mbt-playground` exports
+`generate`, which takes the samples and options as JSON text and gives the
+answer as JSON text; built for JavaScript, it is what the page calls. The
+page makes no network requests, so the samples stay in it. To build and serve
+it:
+
+```text
+python3 tools/playground.py build
+python3 -m http.server -d _build/playground 8000
+```
+
+and open `http://localhost:8000`; browsers such as Chrome do not load
+JavaScript modules into a page opened as a file. json2mbt compiled to JavaScript is about
+750 KB. CI builds the page, runs each of its examples through json2mbt in
+Node with `tools/playground.py check`, and keeps the page as the artifact
+`playground` of the run. It is not hosted anywhere yet.
+
 ## Status
 
 Implemented, and tested on wasm, wasm-gc, js and native:
@@ -548,6 +570,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 - a JSON Schema of each type, checked against every sample;
 - widening a type with new samples from its schema, without the earlier
   samples;
+- a playground that runs json2mbt in the browser, the page on js only;
 - the command, with every problem reported at once.
 
 Not implemented yet:
@@ -562,7 +585,7 @@ Not implemented yet:
 - formats of strings other than RFC 3339 dates and times and UUIDs, such as
   times without a date, URIs or numbers written as strings, which stay
   `String`;
-- a playground in the browser.
+- a hosted copy of the playground: CI builds it, but it is not published.
 
 ## How the generated code is checked
 
@@ -632,7 +655,8 @@ The JSON files that `tools/corpus.py` fetches come from the tests of
 is under the Apache License 2.0; quicktype collected them from many sources.
 They are used only to check json2mbt and are not part of this repository.
 
-The sample in `examples/formats/samples/` was written for json2mbt. The
+The sample in `examples/formats/samples/` and the examples of the playground,
+in `playground/web/examples.js`, were written for json2mbt. The
 samples in `examples/github_issue/samples/` are examples from GitHub's
 [REST API description](https://github.com/github/rest-api-description), commit
 `96e7bb2a`, under the MIT License, which is next to them in `LICENSE.md`.

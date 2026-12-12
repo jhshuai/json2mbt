@@ -1,0 +1,13 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "jhshuai/json2mbt-playground"
+
+// Values
+pub fn generate(String) -> String
+
+// Errors
+
+// Types and methods
+
+// Type aliases
+
+// Traits

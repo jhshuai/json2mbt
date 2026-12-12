@@ -1,0 +1,81 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>json2mbt playground</title>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="playground.js"></script>
+<script>
+  // A module cannot be loaded from a file:// page in most browsers.
+  window.addEventListener("load", () => {
+    if (!window.json2mbtReady) {
+      document.getElementById("status").textContent =
+        "json2mbt did not load. Serve this folder over HTTP, such as with python3 -m http.server, rather than opening the file.";
+      document.getElementById("status").className = "rejected";
+    }
+  });
+</script>
+</head>
+<body>
+<header>
+  <h1>json2mbt playground</h1>
+  <p>Paste JSON samples to get MoonBit types with <code>FromJson</code> and
+  <code>ToJson</code> code, a test that every sample comes back unchanged, and
+  a JSON Schema. json2mbt runs in this page, compiled from MoonBit to
+  JavaScript, so the samples are not sent anywhere.
+  <a href="https://github.com/jhshuai/json2mbt">Source and documentation</a></p>
+</header>
+<main>
+  <section aria-label="Samples and options">
+    <div class="row">
+      <label>Example
+        <select id="example"></select>
+      </label>
+      <label>Name of the type
+        <input type="text" id="name" spellcheck="false" autocomplete="off">
+      </label>
+    </div>
+    <label class="label" for="samples">Samples</label>
+    <textarea id="samples" spellcheck="false" autocomplete="off" wrap="off"></textarea>
+    <fieldset>
+      <legend>Options</legend>
+      <label class="option"><input type="checkbox" id="lines"><span>JSON Lines: a sample on each line <code>--lines</code></span></label>
+      <label class="option"><input type="checkbox" id="reject"><span>Reject keys that no sample had <code>--reject-unknown-keys</code></span></label>
+      <label class="option"><input type="checkbox" id="int64"><span>Int64 for every integer <code>--int64</code></span></label>
+      <label class="option"><input type="checkbox" id="no-formats"><span>Dates, times and UUIDs stay String <code>--no-formats</code></span></label>
+      <label class="pointer">Maps at
+        <input type="text" id="maps" placeholder="/prices" spellcheck="false" autocomplete="off">
+        <code>--map</code></label>
+      <label class="pointer">Told apart by
+        <input type="text" id="tags" placeholder="/events/*/type" spellcheck="false" autocomplete="off">
+        <code>--tag</code></label>
+    </fieldset>
+    <details id="widen-box">
+      <summary>Widen a saved schema <code>--widen</code></summary>
+      <p>A JSON Schema that json2mbt wrote, read back as the samples it was
+      made from: the type fits them and the samples above.</p>
+      <textarea id="widen" spellcheck="false" autocomplete="off" wrap="off" aria-label="Saved schema"></textarea>
+    </details>
+  </section>
+  <section aria-label="What json2mbt writes">
+    <p id="status" role="status">Loading json2mbt…</p>
+    <ul id="diagnostics" aria-label="Errors and warnings"></ul>
+    <div class="toolbar">
+      <div id="tabs" role="tablist" aria-label="Files">
+        <button type="button" role="tab" id="tab-code" aria-controls="output">Code</button>
+        <button type="button" role="tab" id="tab-tests" aria-controls="output">Test</button>
+        <button type="button" role="tab" id="tab-schema" aria-controls="output">Schema</button>
+      </div>
+      <button type="button" id="copy">Copy</button>
+      <button type="button" id="download">Download</button>
+      <button type="button" id="keep" title="Keep the schema to widen the type with new samples">Widen with new samples</button>
+    </div>
+    <pre id="output" role="tabpanel" tabindex="0"><code id="output-text"></code></pre>
+    <p class="note">The code and the test go in a package of their own that
+    imports <code>moonbitlang/core/json</code>; <code>moon test</code> then
+    runs every sample through the code.</p>
+  </section>
+</main>
+</body>
+</html>

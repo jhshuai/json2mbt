@@ -183,3 +183,31 @@ jobs:
             fi
             grep -q 'not an issue at /assignee: expected an object' out.txt
           done
+
+  playground:
+    name: Playground
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Install MoonBit
+        run: |
+          curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: Fetch the registry index
+        run: moon update
+
+      - name: Build the page
+        run: python3 tools/playground.py build
+
+      - name: Every example of the page goes through json2mbt in Node
+        run: |
+          node --version
+          python3 tools/playground.py check
+
+      - name: Keep the page
+        uses: actions/upload-artifact@v4
+        with:
+          name: playground
+          path: _build/playground
