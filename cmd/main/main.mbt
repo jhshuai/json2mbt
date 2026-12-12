@@ -28,6 +28,9 @@ let usage : String =
   #|                         had, instead of keeping it in a field `extra`
   #|  --int64                use Int64 for every integer, not only for those
   #|                         beyond Int32
+  #|  --no-formats           keep strings String where they are all dates and
+  #|                         times, dates or UUIDs, which otherwise get the
+  #|                         type DateTime, Date or Uuid
   #|  --map POINTER          type the objects at POINTER as Map[String, T], for
   #|                         objects whose keys are data such as names of
   #|                         currencies; POINTER is a JSON Pointer with * for
@@ -110,6 +113,7 @@ fn run(
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
   let mut lines = false
+  let mut formats = true
   let maps = []
   let tags = []
   let mut i = 0
@@ -158,6 +162,7 @@ fn run(
       "--lines" => lines = true
       "--reject-unknown-keys" => unknown_keys = Reject
       "--int64" => integers = AlwaysInt64
+      "--no-formats" => formats = false
       _ =>
         if argument.has_prefix("-") && argument != "-" {
           return usage_error("unknown option \{argument}")
@@ -248,6 +253,7 @@ fn run(
     integers~,
     maps~,
     tags~,
+    formats~,
   ) catch {
     GenerateError(diagnostics) =>
       return { stdout: "", stderr: render(diagnostics), files: [], status: 1, }

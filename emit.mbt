@@ -29,6 +29,7 @@ fn type_doc(inference : Inference, ty : Ty) -> Doc {
     Int64 => Text("Int64")
     Double => Text("Double")
     String => Text("String")
+    Formatted(format) => Text(inference.format_names[format.index()])
     Json(_) => Text("Json")
     Record(index) => Text(inference.records[index].name)
     Union(index) => Text(inference.unions[index].name)
@@ -71,7 +72,7 @@ fn reader_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("read_double")
     String => leaf("read_string")
     Json(_) => leaf("read_json")
-    Record(_) | Union(_) | Tagged(_) => leaf("read_value")
+    Formatted(_) | Record(_) | Union(_) | Tagged(_) => leaf("read_value")
     Array(item) => {
       uses.use_("read_array")
       Group("read_array(", [reader_doc(item, uses)], ")")
@@ -101,7 +102,7 @@ fn writer_doc(ty : Ty, uses : Uses) -> Doc {
     Double => leaf("write_double")
     String => leaf("write_string")
     Json(_) => leaf("write_json")
-    Record(_) | Union(_) | Tagged(_) => leaf("write_value")
+    Formatted(_) | Record(_) | Union(_) | Tagged(_) => leaf("write_value")
     Array(item) => {
       uses.use_("write_array")
       Group("write_array(", [writer_doc(item, uses)], ")")
@@ -542,6 +543,17 @@ fn Inference::write_code(
     if !written.contains(name) {
       out.write_char('\n')
       write(ty)
+    }
+  }
+  // The types of the formats, which no other type depends on.
+  for format in string_formats {
+    let name = self.format_names[format.index()]
+    if name != "" {
+      out.write_char('\n')
+      out.write_string(format.code(name))
+      for helper in format.helpers() {
+        uses.use_(helper)
+      }
     }
   }
   for helper in helpers {

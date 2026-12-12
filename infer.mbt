@@ -85,6 +85,8 @@ priv struct Node {
   mut huge : Example?
   mut inexact : Example?
   mut strings : Int32
+  /// How many of the strings are in each format, by `StringFormat::index`.
+  formatted : FixedArray[Int32]
   mut arrays : Int32
   mut items : Node?
   mut objects : Int32
@@ -124,6 +126,7 @@ fn Node::new(pattern : String, tags : Map[String, String]) -> Node {
     huge: None,
     inexact: None,
     strings: 0,
+    formatted: FixedArray::make(string_formats.length(), 0),
     arrays: 0,
     items: None,
     objects: 0,
@@ -166,7 +169,12 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
         }
       }
     }
-    String(_) => self.strings = self.strings + 1
+    String(text) => {
+      self.strings = self.strings + 1
+      if format_of(text) is Some(format) {
+        self.formatted[format.index()] += 1
+      }
+    }
     Array(items) => {
       self.arrays = self.arrays + 1
       if items.length() > 0 {
@@ -268,6 +276,9 @@ fn Node::absorb(self : Node, other : Node) -> Unit {
     self.inexact = other.inexact
   }
   self.strings = self.strings + other.strings
+  for i, count in other.formatted {
+    self.formatted[i] += count
+  }
   self.arrays = self.arrays + other.arrays
   if other.items is Some(items) {
     self.items_node().absorb(items)
@@ -298,6 +309,8 @@ priv enum Ty {
   Int64
   Double
   String
+  /// Strings in a format, with a type of their own in the generated code.
+  Formatted(StringFormat)
   /// Any JSON value, kept as it is; the reason is shown in a comment.
   Json(String)
   Array(Ty)
@@ -441,6 +454,11 @@ priv struct Field {
 priv struct Inference {
   integers : Integers
   unknown_keys : UnknownKeys
+  /// Whether strings that are all in a format get the type of the format.
+  formats : Bool
+  /// The names of the types of the formats, by `StringFormat::index`: empty
+  /// until a place is found to be in the format, then the name it is given.
+  format_names : FixedArray[String]
   /// The places given as maps, and whether objects were found there.
   maps : Map[String, Bool]
   /// The places told apart by a key where objects were found.
@@ -467,10 +485,13 @@ fn Inference::new(
   integers : Integers,
   unknown_keys~ : UnknownKeys = Keep,
   maps~ : Array[String] = [],
+  formats~ : Bool = true,
 ) -> Inference {
   {
     integers,
     unknown_keys,
+    formats,
+    format_names: FixedArray::make(string_formats.length(), ""),
     maps: Map::from_iter(maps.iter().map(pattern => (pattern, false))),
     tags_found: Set([]),
     records: [],
@@ -569,7 +590,7 @@ fn Inference::resolve_kind(
   match kind {
     BoolKind => Bool
     NumberKind => self.resolve_number(node)
-    StringKind => String
+    StringKind => self.resolve_string(node)
     ArrayKind => Array(self.resolve_items(node))
     ObjectKind =>
       if node.mixed_tags {
@@ -662,7 +683,7 @@ fn Inference::is_map(self : Inference, node : Node) -> Bool {
   node.fields.length() > 0 &&
   node.fields
   .iter()
-  .all(field => field.key.get_char(0) is Some(c) && is_ascii_digit(c))
+  .all(field => field.key.get_char(0) is Some(c) && is_digit_char(c))
 }
 
 ///|
@@ -757,6 +778,22 @@ fn Inference::resolve_number(self : Inference, node : Node) -> Ty {
 }
 
 ///|
+/// The type of the strings seen at `node`: the type of their format if they
+/// are all in one.
+fn Inference::resolve_string(self : Inference, node : Node) -> Ty {
+  if self.formats {
+    for format in string_formats {
+      if node.formatted[format.index()] == node.strings {
+        // Taken; `name_records` gives it its name.
+        self.format_names[format.index()] = format.type_name()
+        return Formatted(format)
+      }
+    }
+  }
+  String
+}
+
+///|
 /// The type of the items of the arrays seen at `node`.
 fn Inference::resolve_items(self : Inference, node : Node) -> Ty {
   match node.items {
@@ -840,6 +877,7 @@ fn ty_signature(ty : Ty) -> String {
     Int64 => "Int64"
     Double => "Double"
     String => "String"
+    Formatted(format) => format.type_name()
     Json(reason) => "Json(\{quote(reason)})"
     Array(item) => "Array[\{ty_signature(item)}]"
     Nullable(inner) => "Nullable[\{ty_signature(inner)}]"

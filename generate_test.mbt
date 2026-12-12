@@ -7,6 +7,7 @@ fn generate_root(
   integers~ : @json2mbt.Integers = Smallest,
   maps~ : Array[String] = [],
   tags~ : Array[String] = [],
+  formats~ : Bool = true,
 ) -> @json2mbt.Generated raise @json2mbt.GenerateError {
   let samples = texts.mapi((i, text) => @json2mbt.Sample::new("s\{i}", text))
   @json2mbt.generate(
@@ -15,7 +16,20 @@ fn generate_root(
     integers~,
     maps~,
     tags~,
+    formats~,
   )
+}
+
+///|
+/// The names of the types the code defines that are not structs or enums of
+/// the samples: those of the formats.
+fn format_types(code : String) -> String {
+  code
+  .split("\n")
+  .filter(line => line.has_prefix("pub struct "))
+  .map(line => line.to_owned())
+  .collect()
+  .join("\n")
 }
 
 ///|
@@ -531,6 +545,138 @@ test "the schema of a tagged enum, with unknown keys rejected" {
     @json.parse(kept.schemas["Root"]).stringify(),
     content=(
       #|{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Root","anyOf":[{"$ref":"#/$defs/ARoot"},{"type":"object","properties":{"kind":{"type":"string","not":{"enum":["a"]}}},"required":["kind"]}],"$defs":{"ARoot":{"type":"object","properties":{"kind":{"const":"a"}},"required":["kind"]}}}
+    ),
+  )
+}
+
+///|
+test "strings that are all dates and times, dates or UUIDs get their types" {
+  let samples = [
+    (
+      #|{"at": "2024-05-01T12:30:00Z", "on": "2024-05-01", "id": "123e4567-e89b-12d3-a456-426614174000",
+      #| "mixed": "2024-05-01", "late": null, "times": ["2024-05-01t12:30:00.5+05:30"],
+      #| "byId": {"1": "00000000-0000-0000-0000-000000000000"}, "either": "2024-05-01", "name": "x"}
+    ),
+    (
+      #|{"at": "2024-02-29T23:59:60-05:00", "on": "2000-02-29", "id": "123E4567-E89B-12D3-A456-426614174000",
+      #| "mixed": "2024-05-01T12:30:00Z", "late": "2024-05-01", "times": [], "byId": {}, "either": 7,
+      #| "name": "2024-05-01x"}
+    ),
+  ]
+  let generated = generate_root(samples)
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  at : DateTime
+      #|  on : Date
+      #|  id : Uuid
+      #|  mixed : String
+      #|  /// `None` when the value is null.
+      #|  late : Date?
+      #|  times : Array[DateTime]
+      #|  /// JSON key "byId".
+      #|  by_id : Map[String, Uuid]
+      #|  either : Either
+      #|  name : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum Either {
+      #|  Number(Int32)
+      #|  String(Date)
+      #|}
+      #|
+      #|
+    ),
+  )
+  inspect(
+    format_types(generated.code),
+    content=(
+      #|pub struct DateTime {
+      #|pub struct Date {
+      #|pub struct Uuid {
+    ),
+  )
+  // A date that no month has is no date.
+  let plain = generate_root(["{\"on\": \"2023-02-29\"}"])
+  inspect(
+    structs(plain.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  on : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  inspect(format_types(plain.code), content="")
+  // Without formats, every string is a String.
+  let without = generate_root(samples, formats=false)
+  inspect(format_types(without.code), content="")
+  assert_true(!without.code.contains("is_date_time"))
+}
+
+///|
+test "the types of the formats give way to roots, and structs to them" {
+  let samples = [
+    @json2mbt.Sample::new(
+      "s", "{\"at\": \"2024-05-01T12:30:00Z\", \"date\": {\"on\": \"2024-05-01\"}}",
+    ),
+  ]
+  let generated = @json2mbt.generate([{ name: "DateTime", samples, }])
+  inspect(
+    structs(generated.code),
+    content=(
+      #|pub(all) struct DateTime {
+      #|  at : DateTime2
+      #|  date : DateTimeDate
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct DateTimeDate {
+      #|  on : Date
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|
+    ),
+  )
+  inspect(
+    format_types(generated.code),
+    content=(
+      #|pub struct DateTime2 {
+      #|pub struct Date {
+    ),
+  )
+  assert_true(
+    generated.code.contains(
+      "pub fn DateTime2::parse(text : String) -> DateTime2? {",
+    ),
+  )
+  assert_true(
+    generated.code.contains(
+      "pub impl @json.FromJson for DateTime with fn from_json",
+    ),
+  )
+}
+
+///|
+test "the schema of a string in a format has the format and a pattern" {
+  let generated = generate_root(["{\"on\": \"2024-05-01\"}"])
+  inspect(
+    @json.parse(generated.schemas["Root"]).stringify(),
+    content=(
+      #|{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Root","type":"object","properties":{"on":{"type":"string","format":"date","pattern":"^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"}},"required":["on"]}
     ),
   )
 }

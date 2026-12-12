@@ -22,8 +22,9 @@ given there, such as `--tag` for the events of GitHub's API.
 struct names, enum names and types just below and above the 80 columns where
 `moon fmt` breaks lines, keys that are keywords or hold characters that end a
 line of MoonBit source, places with every kind of value, maps, objects told
-apart by a key, roots that are not objects, files of JSON Lines, the options,
-and a sample longer than one definition of MoonBit may be.
+apart by a key, roots that are not objects, files of JSON Lines, strings in a
+format, the options, and a sample longer than one definition of MoonBit may
+be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
            [--synthetic] [--schemas] [--work DIR] [PATH...]
@@ -44,6 +45,9 @@ import sys
 
 # Options of json2mbt for synthetic cases, by the name of the case.
 SYNTHETIC_OPTIONS = {}
+
+# Names of the roots of synthetic cases other than Sample.
+SYNTHETIC_NAMES = {}
 
 # Files of the corpus that are also checked with options, by file name: the
 # events of GitHub's API, told apart by their "type".
@@ -162,6 +166,38 @@ def synthetic_samples(directory):
     SYNTHETIC_OPTIONS["tagged_nested"] = [
         "--tag", "/type", "--tag", "/inner/k", "--tag", "/u/t",
     ]
+    # Strings in a format: at keys that cross 80 columns, and in arrays, maps,
+    # enums and nullable places; the same with --no-formats; and a root that
+    # takes the name of the type of a format.
+    times = [
+        "2024-05-01T12:30:00Z", "2024-02-29t23:59:60.123456789123z", "0000-01-01T00:00:00+23:59",
+        "9999-12-31T23:59:59.5-00:30",
+    ]
+    dates = ["2024-05-01", "2000-02-29", "0000-01-01", "9999-12-31"]
+    uuids = ["123e4567-e89b-12d3-a456-426614174000", "FFFFFFFF-0000-ABCD-ef01-23456789abcd"]
+    cases["formats"] = [
+        {
+            **{("t" * n): times[n % 4] for n in lengths},
+            **{("d" * n): dates[n % 4] for n in lengths},
+            **{("u" * n): uuids[n % 2] for n in lengths},
+            "times": times, "dates": [[d] for d in dates], "byId": {"1": uuids[0], "2": uuids[1]},
+            "late": None, "either": 1, "mixed": dates[0], "maybe": dates[1],
+        },
+        {
+            **{("t" * n): times[(n + 1) % 4] for n in lengths},
+            **{("d" * n): dates[(n + 1) % 4] for n in lengths},
+            **{("u" * n): uuids[(n + 1) % 2] for n in lengths},
+            "times": [], "dates": [], "byId": {}, "late": times[0], "either": times[1],
+            "mixed": times[2],
+        },
+    ]
+    SYNTHETIC_OPTIONS["formats_plain"] = ["--no-formats"]
+    cases["formats_plain"] = cases["formats"]
+    cases["formats_renamed"] = [
+        {"at": times[0], "date": {"on": dates[0], "id": uuids[0]}},
+        {"at": times[1], "date": {"on": dates[1], "id": uuids[1]}},
+    ]
+    SYNTHETIC_NAMES["formats_renamed"] = "DateTime"
     paths = []
     for name, samples in cases.items():
         for i, sample in enumerate(samples):
@@ -345,8 +381,11 @@ def main():
             options += SYNTHETIC_OPTIONS.get(os.path.basename(key).split(".")[0], [])
         options += options_of.get(key, [])
         schema = os.path.join(schemas, f"p{i:03}.json")
+        name = "Sample"
+        if arguments.synthetic:
+            name = SYNTHETIC_NAMES.get(os.path.basename(key).split(".")[0], name)
         result = run(cli + options + [
-            "--name", "Sample",
+            "--name", name,
             "-o", os.path.join(package, "types.mbt"),
             "--test", os.path.join(package, "types_wbtest.mbt"),
             "--schema", schema,

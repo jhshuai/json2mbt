@@ -36,12 +36,19 @@ pub struct Generated {
 /// to the key, such as `/events/*/type`: the objects at `/events/*` become an
 /// enum with a variant and a struct for each string seen at `type`, and,
 /// unless unknown keys are rejected, a variant `Other(Json)` for the rest.
+///
+/// With `formats`, a place whose strings are all dates and times as RFC 3339
+/// writes them, such as `2024-05-01T12:30:00Z`, all dates, such as
+/// `2024-05-01`, or all UUIDs gets the type `DateTime`, `Date` or `Uuid`,
+/// which the generated code defines: it checks the text when decoding, keeps
+/// it for encoding, and gives its parts. Without, they are `String`.
 pub fn generate(
   roots : Array[Root],
   unknown_keys~ : UnknownKeys = Keep,
   integers~ : Integers = Smallest,
   maps~ : Array[String] = [],
   tags~ : Array[String] = [],
+  formats~ : Bool = true,
 ) -> Generated raise GenerateError {
   let errors = []
   let names : Set[String] = Set([])
@@ -116,7 +123,7 @@ pub fn generate(
   if errors.length() > 0 {
     raise GenerateError(errors)
   }
-  let inference = Inference::new(integers, unknown_keys~, maps~)
+  let inference = Inference::new(integers, unknown_keys~, maps~, formats~)
   let types = parsed.map(root => {
     let (name, samples) = root
     let node = Node::new("", tag_keys)

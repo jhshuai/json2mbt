@@ -153,6 +153,15 @@ test "- reads standard input, and JSON Lines a sample per line" {
 }
 
 ///|
+test "--no-formats keeps dates String" {
+  let files = [("day.json", "{\"on\": \"2024-05-01\"}")]
+  assert_true(run_on(["day.json"], files).stdout.contains("  on : Date\n"))
+  let plain = run_on(["--no-formats", "day.json"], files).stdout
+  assert_true(plain.contains("  on : String\n"))
+  assert_true(!plain.contains("struct Date"))
+}
+
+///|
 test "--schema writes a JSON Schema of the type" {
   let files = [("user.json", "{\"id\": 1}")]
   let outcome = run_on(["--schema", "user.schema.json", "user.json"], files)

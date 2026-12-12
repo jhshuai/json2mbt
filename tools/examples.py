@@ -47,6 +47,15 @@ EXAMPLES = [
             ("samples/issue-with-repo-items-0.json", "issue-with-repo-items"),
         ],
     },
+    {
+        "directory": "examples/formats",
+        "name": "Delivery",
+        "code": "delivery.mbt",
+        "tests": "delivery_wbtest.mbt",
+        "schema": "delivery.schema.json",
+        # Written for json2mbt, so not from GitHub's API description.
+        "samples": [("samples/deliveries.jsonl", None)],
+    },
 ]
 
 
@@ -103,6 +112,8 @@ def samples():
     failed = False
     for example in EXAMPLES:
         for path, name in example["samples"]:
+            if name is None:
+                continue
             value = found[name]["value"]
             if isinstance(value, list):
                 value = value[0]

@@ -485,4 +485,154 @@ let helpers : Array[(String, String)] = [
       #|
     ),
   ),
+  (
+    "is_ascii_digit",
+    (
+      #|///|
+      #|fn is_ascii_digit(c : UInt16) -> Bool {
+      #|  c >= '0' && c <= '9'
+      #|}
+      #|
+    ),
+  ),
+  (
+    "ascii_number",
+    (
+      #|///|
+      #|/// The number that `count` ASCII digits of the text from `start` write, or
+      #|/// -1 if they are not all digits.
+      #|fn ascii_number(text : String, start : Int32, count : Int32) -> Int32 {
+      #|  if start < 0 || start + count > text.length() {
+      #|    return -1
+      #|  }
+      #|  let mut value = 0
+      #|  for i = start; i < start + count; i = i + 1 {
+      #|    guard is_ascii_digit(text[i]) else { return -1 }
+      #|    value = value * 10 + (text[i] - '0').to_int()
+      #|  }
+      #|  value
+      #|}
+      #|
+    ),
+  ),
+  (
+    "is_date_at",
+    (
+      #|///|
+      #|/// Whether `YYYY-MM-DD` is at `start`, with a day that the month has.
+      #|fn is_date_at(text : String, start : Int32) -> Bool {
+      #|  let year = ascii_number(text, start, 4)
+      #|  let month = ascii_number(text, start + 5, 2)
+      #|  let day = ascii_number(text, start + 8, 2)
+      #|  text.length() >= start + 10 &&
+      #|  year >= 0 &&
+      #|  text[start + 4] == '-' &&
+      #|  month >= 1 &&
+      #|  month <= 12 &&
+      #|  text[start + 7] == '-' &&
+      #|  day >= 1 &&
+      #|  day <= days_in_month(year, month)
+      #|}
+      #|
+    ),
+  ),
+  (
+    "days_in_month",
+    (
+      #|///|
+      #|fn days_in_month(year : Int32, month : Int32) -> Int32 {
+      #|  match month {
+      #|    2 =>
+      #|      if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+      #|        29
+      #|      } else {
+      #|        28
+      #|      }
+      #|    4 | 6 | 9 | 11 => 30
+      #|    _ => 31
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
+    "is_date_time",
+    (
+      #|///|
+      #|/// Whether the text is `YYYY-MM-DDTHH:MM:SS`, then a fraction of the second
+      #|/// if any, then `Z` or an offset such as `+05:30`.
+      #|fn is_date_time(text : String) -> Bool {
+      #|  let length = text.length()
+      #|  guard length >= 20 &&
+      #|    is_date_at(text, 0) &&
+      #|    (text[10] == 'T' || text[10] == 't') &&
+      #|    ascii_number(text, 11, 2) is (0..<=23) &&
+      #|    text[13] == ':' &&
+      #|    ascii_number(text, 14, 2) is (0..<=59) &&
+      #|    text[16] == ':' &&
+      #|    ascii_number(text, 17, 2) is (0..<=60) else {
+      #|    return false
+      #|  }
+      #|  let mut i = 19
+      #|  if text[i] == '.' {
+      #|    i = i + 1
+      #|    guard i < length && is_ascii_digit(text[i]) else { return false }
+      #|    while i < length && is_ascii_digit(text[i]) {
+      #|      i = i + 1
+      #|    }
+      #|  }
+      #|  if i == length - 1 {
+      #|    text[i] == 'Z' || text[i] == 'z'
+      #|  } else {
+      #|    i == length - 6 &&
+      #|    (text[i] == '+' || text[i] == '-') &&
+      #|    ascii_number(text, i + 1, 2) is (0..<=23) &&
+      #|    text[i + 3] == ':' &&
+      #|    ascii_number(text, i + 4, 2) is (0..<=59)
+      #|  }
+      #|}
+      #|
+    ),
+  ),
+  (
+    "days_from_civil",
+    (
+      #|///|
+      #|/// Days from 1970-01-01 to the date, by the algorithm `days_from_civil` of
+      #|/// Howard Hinnant's "chrono-Compatible Low-Level Date Algorithms".
+      #|fn days_from_civil(year : Int32, month : Int32, day : Int32) -> Int64 {
+      #|  let y = if month <= 2 { year - 1 } else { year }
+      #|  let era = (if y >= 0 { y } else { y - 399 }) / 400
+      #|  let year_of_era = y - era * 400
+      #|  let shifted_month = if month > 2 { month - 3 } else { month + 9 }
+      #|  let day_of_year = (153 * shifted_month + 2) / 5 + day - 1
+      #|  let leap_days = year_of_era / 4 - year_of_era / 100
+      #|  let day_of_era = year_of_era * 365 + leap_days + day_of_year
+      #|  era.to_int64() * 146097L + day_of_era.to_int64() - 719468L
+      #|}
+      #|
+    ),
+  ),
+  (
+    "is_uuid",
+    (
+      #|///|
+      #|/// Whether the text is 32 hexadecimal digits in groups of 8, 4, 4, 4 and 12
+      #|/// joined by `-`.
+      #|fn is_uuid(text : String) -> Bool {
+      #|  guard text.length() == 36 else { return false }
+      #|  for i = 0; i < 36; i = i + 1 {
+      #|    let c = text[i]
+      #|    let ok = if i == 8 || i == 13 || i == 18 || i == 23 {
+      #|      c == '-'
+      #|    } else {
+      #|      is_ascii_digit(c) || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+      #|    }
+      #|    guard ok else { return false }
+      #|  }
+      #|  true
+      #|}
+      #|
+    ),
+  ),
 ]

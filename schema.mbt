@@ -71,6 +71,14 @@ fn Inference::ty_schema(
       ])
     Double => Map([("type", Json::string("number"))])
     String => Map([("type", Json::string("string"))])
+    // `format` alone is a note that validators need not check, so the
+    // pattern says it too, as far as a regular expression can.
+    Formatted(format) =>
+      Map([
+        ("type", Json::string("string")),
+        ("format", Json::string(format.schema_name())),
+        ("pattern", Json::string(format.pattern())),
+      ])
     Json(reason) =>
       Map([("description", Json::string("Any JSON value: \{reason}."))])
     Array(item) =>

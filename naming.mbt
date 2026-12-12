@@ -56,7 +56,7 @@ fn words(text : String) -> Array[String] {
       let previous = chars[i - 1]
       let next_lower = i + 1 < chars.length() && is_ascii_lower(chars[i + 1])
       if is_ascii_lower(previous) ||
-        is_ascii_digit(previous) ||
+        is_digit_char(previous) ||
         (is_ascii_upper(previous) && next_lower) {
         flush_word(word, result)
       }
@@ -87,13 +87,13 @@ fn is_ascii_lower(c : Char) -> Bool {
 }
 
 ///|
-fn is_ascii_digit(c : Char) -> Bool {
+fn is_digit_char(c : Char) -> Bool {
   c >= '0' && c <= '9'
 }
 
 ///|
 fn is_ascii_alphanumeric(c : Char) -> Bool {
-  is_ascii_upper(c) || is_ascii_lower(c) || is_ascii_digit(c)
+  is_ascii_upper(c) || is_ascii_lower(c) || is_digit_char(c)
 }
 
 ///|
@@ -106,7 +106,7 @@ fn field_name(key : String) -> String {
     return "field"
   }
   let name = parts.join("_")
-  if is_ascii_digit(name.get_char(0).unwrap()) {
+  if is_digit_char(name.get_char(0).unwrap()) {
     "_" + name
   } else if reserved_words.contains(name) {
     name + "_"
@@ -131,7 +131,7 @@ fn type_name(seed : String) -> String {
     name.write_string(lower.unsafe_substring(start=1, end=lower.length()))
   }
   let result = name.to_string()
-  if is_ascii_digit(result.get_char(0).unwrap()) {
+  if is_digit_char(result.get_char(0).unwrap()) {
     "T" + result
   } else {
     result
@@ -235,6 +235,15 @@ fn Inference::name_records(
   for root in roots {
     taken.insert(root.0)
   }
+  // Then the types of the formats, which keep their names unless a root has
+  // one: a struct found at a key such as `date` is named after its parent.
+  for format in string_formats {
+    if self.format_names[format.index()] != "" {
+      let name = distinct_type_name(format.type_name(), "", taken)
+      taken.insert(name)
+      self.format_names[format.index()] = name
+    }
+  }
   for root in roots {
     let (name, ty) = root
     match ty {
@@ -317,7 +326,7 @@ fn Inference::name_ty(
         taken.insert(name)
         self.name_tagged(index, name, taken)
       }
-    Bool | Int32 | Int64 | Double | String | Json(_) => ()
+    Bool | Int32 | Int64 | Double | String | Formatted(_) | Json(_) => ()
   }
 }
 

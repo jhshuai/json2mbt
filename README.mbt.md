@@ -79,6 +79,9 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
                          had, instead of keeping it in a field `extra`
   --int64                use Int64 for every integer, not only for those
                          beyond Int32
+  --no-formats           keep strings String where they are all dates and
+                         times, dates or UUIDs, which otherwise get the
+                         type DateTime, Date or Uuid
   --map POINTER          type the objects at POINTER as Map[String, T], for
                          objects whose keys are data such as names of
                          currencies; POINTER is a JSON Pointer with * for
@@ -137,8 +140,9 @@ json2mbt --name Issue -o issue.mbt --test issue_wbtest.mbt \
 ```
 
 That gives ten structs (`Issue`, `User`, `Label`, `Milestone`, `Repository`
-and others), with two warnings: `closed_at` and `repository.language` are null
-in every sample, so they are `Json`. `examples/demo/` is a program that reads
+and others), with `DateTime` for `created_at` and the other times, and two
+warnings: `closed_at` and `repository.language` are null in every sample, so
+they are `Json`. `examples/demo/` is a program that reads
 issues with these types:
 
 ```text
@@ -165,6 +169,7 @@ All samples of a type are read together, and every place in them (the root,
 | integers beyond Int32, within Int64           | `Int64`                           |
 | numbers with fractions or exponents           | `Double`, if it holds each one exactly |
 | strings                                       | `String`                          |
+| strings that are all dates and times, dates or UUIDs | `DateTime`, `Date` or `Uuid`, below |
 | arrays                                        | `Array[T]` of the type of their items |
 | objects                                       | a struct, with a field per key    |
 | objects whose keys are data, such as ids      | `Map[String, T]` of the type of their values |
@@ -288,6 +293,41 @@ fit, such as a missing key, `null` where none was seen, `1.5` for an
 `Int32`, or a string where an enum has no `String` variant. Keys that no sample had go into the field `extra`, and come back
 when encoding, unless `--reject-unknown-keys` makes them an error.
 
+## Dates, times and UUIDs
+
+A place whose strings are all in one of these formats gets a type that the
+generated code defines:
+
+| Type       | Strings                                                           |
+| ---------- | ----------------------------------------------------------------- |
+| `DateTime` | a date and time with an offset, as RFC 3339 writes it: `2024-05-01T12:30:00Z`, `2024-05-01t12:30:00.25+05:30` |
+| `Date`     | a date as RFC 3339 writes it: `2024-05-01`                         |
+| `Uuid`     | 32 hexadecimal digits in groups of 8-4-4-4-12, in either case      |
+
+The decoder checks the text, down to the days each month has, and keeps it, so
+that a value encodes as it was: `2024-05-01T12:30:00+00:00` stays so, and
+is not rewritten as `...Z`. `DateTime::parse` and the others take a string
+and give `None` if it is not in the format, and `Show` writes the text.
+`DateTime` gives `year`, `month`, `day`, `hour`, `minute`, `second` (60 for a
+leap second), `nanosecond`, `offset_minutes` and `unix_seconds`, the seconds
+since 1970-01-01T00:00:00Z without leap seconds; `Date` gives `year`, `month`,
+`day` and `unix_days`.
+
+```text
+let delivery : @formats.Delivery = @json.from_json(@json.parse(text))
+let tries = delivery.attempts
+tries[1].at.unix_seconds() - tries[0].at.unix_seconds()  // 2, across offsets
+```
+
+One string in another format makes the place `String` again, as does
+`--no-formats` everywhere. A date and time without an offset, such as
+`2024-05-01T12:30:00`, is not RFC 3339 and stays `String`, as do times
+without a date, URIs, e-mail addresses and numbers written as strings. The
+type of a format keeps its name unless a root has it, when it gets a number
+(`DateTime2`); a struct that would have its name, such as one at a key `date`,
+gets the name of its parent in front. `examples/formats/` holds the code for
+a sample with every format, and tests of the types.
+
 ## The JSON Schema
 
 `--schema FILE` writes a [JSON Schema](https://json-schema.org) (draft
@@ -298,6 +338,7 @@ MoonBit name.
 | MoonBit type          | Schema                                                   |
 | --------------------- | -------------------------------------------------------- |
 | `Bool`, `String`      | `"type": "boolean"`, `"type": "string"`                   |
+| `DateTime`, `Date`, `Uuid` | `"type": "string"` with the `format` (`date-time`, `date`, `uuid`) and a `pattern` |
 | `Int32`, `Int64`      | `"type": "integer"` with the `minimum` and `maximum` of the type |
 | `Double`              | `"type": "number"`                                       |
 | `Array[T]`            | `"type": "array"` with `items`                            |
@@ -318,7 +359,10 @@ Schema cannot say what the decoders do, the schema accepts more:
 - an `Int64` from 2^53 on written with a fraction or exponent, such as
   `1e17`, which the decoder rejects rather than read through a Double;
 - a number too large for a Double, such as `1e400`, which the decoder
-  rejects as not finite.
+  rejects as not finite;
+- a date that its month does not have, such as `2023-02-29`: the `pattern`
+  knows months and hours, but not how many days each month has, and
+  validators need not check `format`.
 
 ## What "the same JSON value" means
 
@@ -399,8 +443,8 @@ A sample is made with `Sample::new(label, text)`, or
 then samples labelled with their lines. `generate` takes the roots, each a
 name and its samples, and the options
 `unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
-`AlwaysInt64`), `maps` (the places of `--map`) and `tags` (the keys of
-`--tag`). It gives the code, the test file, a JSON Schema of each root and the
+`AlwaysInt64`), `maps` (the places of `--map`), `tags` (the keys of
+`--tag`) and `formats` (`false` for `--no-formats`). It gives the code, the test file, a JSON Schema of each root and the
 warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does, with `item=true` for a file of JSON Lines.
@@ -421,6 +465,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 - unknown keys kept in `extra`, or rejected;
 - the check that every sample comes back unchanged, and the test file;
 - JSON Lines, a sample per line, and samples from the standard input;
+- types for dates and times, dates and UUIDs, which check and keep the text;
 - a JSON Schema of each type, checked against every sample;
 - the command, with every problem reported at once.
 
@@ -433,7 +478,9 @@ Not implemented yet:
   depth;
 - telling maps from structs by more than the first character of the keys:
   objects keyed by names, such as currencies, are maps only when given;
-- string formats such as dates, which stay `String`;
+- formats of strings other than RFC 3339 dates and times and UUIDs, such as
+  times without a date, URIs or numbers written as strings, which stay
+  `String`;
 - widening the types of earlier samples with new ones without the earlier
   samples, and a playground in the browser.
 
@@ -460,12 +507,12 @@ and above the 80 columns where `moon fmt` breaks lines, keys that are keywords
 or hold characters that end a line of MoonBit source (U+2028 and U+2029),
 places with every kind of value, maps, objects told apart by a key, roots that
 are not objects, files of JSON Lines with CRLF, blank lines and a byte order
-mark, the options, and a sample longer than moonc accepts in one definition. `samples/github-events.json` is also checked with `--tag /*/type`.
+mark, strings in each format, a root named `DateTime`, the options, and a sample longer than moonc accepts in one definition. `samples/github-events.json` is also checked with `--tag /*/type`.
 
 CI runs both for wasm, wasm-gc, js and native, and checks the schemas with
 jsonschema 4 from Ubuntu's `python3-jsonschema`, which knows draft 2020-12.
 With 1.0.0-rc2, json2mbt accepts all 220 files, and the code for every one of
-them, for the events with `--tag`, and for the 33 synthetic roots, passes the
+them, for the events with `--tag`, and for the 36 synthetic roots, passes the
 three checks, and every sample is valid against its schema. 28 of the files have places with
 several kinds of values, which give 165 enums, and 17 have maps, such as the
 responses of OpenAPI descriptions, keyed by HTTP status codes.
@@ -485,7 +532,10 @@ MoonBit 1.0.0-rc2. Native tests need a C compiler: on Windows, CI uses MSVC.
 ## Licence and origins
 
 Apache-2.0; see `LICENSE`. All code was written for this project; it reuses no
-code from elsewhere. Reading standard input follows how `moonbitlang/x/fs`
+code from elsewhere. The count of days in `Date::unix_days` and
+`DateTime::unix_seconds` is the algorithm `days_from_civil` of Howard
+Hinnant's [chrono-Compatible Low-Level Date Algorithms](http://howardhinnant.github.io/date_algorithms.html),
+written anew in MoonBit from its description. Reading standard input follows how `moonbitlang/x/fs`
 (Apache-2.0) reaches the host: the js backend gets Node's `fs` module with
 `process.getBuiltinModule`, and on wasm and wasm-gc moonrun's byte arrays are
 read with the same host functions. The samples in the tests are written by
@@ -496,6 +546,7 @@ The JSON files that `tools/corpus.py` fetches come from the tests of
 is under the Apache License 2.0; quicktype collected them from many sources.
 They are used only to check json2mbt and are not part of this repository.
 
-The samples in `examples/github_issue/samples/` are examples from GitHub's
+The sample in `examples/formats/samples/` was written for json2mbt. The
+samples in `examples/github_issue/samples/` are examples from GitHub's
 [REST API description](https://github.com/github/rest-api-description), commit
 `96e7bb2a`, under the MIT License, which is next to them in `LICENSE.md`.

@@ -62,6 +62,11 @@ fn Inference::round_trip(
         String(_) => json
         _ => raise Mismatch(path, "expected a string")
       }
+    Formatted(format) =>
+      match json {
+        String(text) if format_of(text) == Some(format) => json
+        _ => raise Mismatch(path, format.expected())
+      }
     Json(_) => json
     Array(item) => {
       guard json is Array(items) else {

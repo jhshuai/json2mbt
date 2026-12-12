@@ -28,8 +28,8 @@ pub(all) struct Issue {
   pull_request : PullRequest
   /// Json: every value in the samples was null.
   closed_at : Json
-  created_at : String
-  updated_at : String
+  created_at : DateTime
+  updated_at : DateTime
   /// `None` when the key is missing.
   closed_by : User?
   author_association : String
@@ -73,8 +73,8 @@ pub impl @json.FromJson for Issue with fn from_json(json, path) {
     comments: fields.required("comments", read_int32()),
     pull_request: fields.required("pull_request", read_value()),
     closed_at: fields.required("closed_at", read_json()),
-    created_at: fields.required("created_at", read_string()),
-    updated_at: fields.required("updated_at", read_string()),
+    created_at: fields.required("created_at", read_value()),
+    updated_at: fields.required("updated_at", read_value()),
     closed_by: fields.optional("closed_by", read_value()),
     author_association: fields.required("author_association", read_string()),
     state_reason: fields.optional("state_reason", read_string()),
@@ -113,8 +113,8 @@ pub impl @json.ToJson for Issue with fn to_json(self) {
   object.required("comments", self.comments, write_int32())
   object.required("pull_request", self.pull_request, write_value())
   object.required("closed_at", self.closed_at, write_json())
-  object.required("created_at", self.created_at, write_string())
-  object.required("updated_at", self.updated_at, write_string())
+  object.required("created_at", self.created_at, write_value())
+  object.required("updated_at", self.updated_at, write_value())
   object.optional("closed_by", self.closed_by, write_value())
   object.required("author_association", self.author_association, write_string())
   object.optional("state_reason", self.state_reason, write_string())
@@ -218,8 +218,8 @@ pub(all) struct PinnedComment {
   body : String
   user : User
   pin : Pin
-  created_at : String
-  updated_at : String
+  created_at : DateTime
+  updated_at : DateTime
   issue_url : String
   author_association : String
   /// Keys that no sample had, with their values. A key that is also a
@@ -238,8 +238,8 @@ pub impl @json.FromJson for PinnedComment with fn from_json(json, path) {
     body: fields.required("body", read_string()),
     user: fields.required("user", read_value()),
     pin: fields.required("pin", read_value()),
-    created_at: fields.required("created_at", read_string()),
-    updated_at: fields.required("updated_at", read_string()),
+    created_at: fields.required("created_at", read_value()),
+    updated_at: fields.required("updated_at", read_value()),
     issue_url: fields.required("issue_url", read_string()),
     author_association: fields.required("author_association", read_string()),
     extra: fields.rest(),
@@ -256,8 +256,8 @@ pub impl @json.ToJson for PinnedComment with fn to_json(self) {
   object.required("body", self.body, write_string())
   object.required("user", self.user, write_value())
   object.required("pin", self.pin, write_value())
-  object.required("created_at", self.created_at, write_string())
-  object.required("updated_at", self.updated_at, write_string())
+  object.required("created_at", self.created_at, write_value())
+  object.required("updated_at", self.updated_at, write_value())
   object.required("issue_url", self.issue_url, write_string())
   object.required("author_association", self.author_association, write_string())
   object.rest(self.extra)
@@ -268,7 +268,7 @@ pub impl @json.ToJson for PinnedComment with fn to_json(self) {
 /// Found at /pinned_comment/pin.
 #derive(Eq, Debug)
 pub(all) struct Pin {
-  pinned_at : String
+  pinned_at : DateTime
   pinned_by : User
   /// Keys that no sample had, with their values. A key that is also a
   /// field above is left out when encoding.
@@ -279,7 +279,7 @@ pub(all) struct Pin {
 pub impl @json.FromJson for Pin with fn from_json(json, path) {
   let fields = ObjectReader::new(json, path)
   {
-    pinned_at: fields.required("pinned_at", read_string()),
+    pinned_at: fields.required("pinned_at", read_value()),
     pinned_by: fields.required("pinned_by", read_value()),
     extra: fields.rest(),
   }
@@ -288,7 +288,7 @@ pub impl @json.FromJson for Pin with fn from_json(json, path) {
 ///|
 pub impl @json.ToJson for Pin with fn to_json(self) {
   let object = ObjectWriter::new()
-  object.required("pinned_at", self.pinned_at, write_string())
+  object.required("pinned_at", self.pinned_at, write_value())
   object.required("pinned_by", self.pinned_by, write_value())
   object.rest(self.extra)
   object.to_json()
@@ -355,10 +355,10 @@ pub(all) struct Milestone {
   creator : User
   open_issues : Int32
   closed_issues : Int32
-  created_at : String
-  updated_at : String
-  closed_at : String
-  due_on : String
+  created_at : DateTime
+  updated_at : DateTime
+  closed_at : DateTime
+  due_on : DateTime
   /// Keys that no sample had, with their values. A key that is also a
   /// field above is left out when encoding.
   extra : Map[String, Json]
@@ -380,10 +380,10 @@ pub impl @json.FromJson for Milestone with fn from_json(json, path) {
     creator: fields.required("creator", read_value()),
     open_issues: fields.required("open_issues", read_int32()),
     closed_issues: fields.required("closed_issues", read_int32()),
-    created_at: fields.required("created_at", read_string()),
-    updated_at: fields.required("updated_at", read_string()),
-    closed_at: fields.required("closed_at", read_string()),
-    due_on: fields.required("due_on", read_string()),
+    created_at: fields.required("created_at", read_value()),
+    updated_at: fields.required("updated_at", read_value()),
+    closed_at: fields.required("closed_at", read_value()),
+    due_on: fields.required("due_on", read_value()),
     extra: fields.rest(),
   }
 }
@@ -403,10 +403,10 @@ pub impl @json.ToJson for Milestone with fn to_json(self) {
   object.required("creator", self.creator, write_value())
   object.required("open_issues", self.open_issues, write_int32())
   object.required("closed_issues", self.closed_issues, write_int32())
-  object.required("created_at", self.created_at, write_string())
-  object.required("updated_at", self.updated_at, write_string())
-  object.required("closed_at", self.closed_at, write_string())
-  object.required("due_on", self.due_on, write_string())
+  object.required("created_at", self.created_at, write_value())
+  object.required("updated_at", self.updated_at, write_value())
+  object.required("closed_at", self.closed_at, write_value())
+  object.required("due_on", self.due_on, write_value())
   object.rest(self.extra)
   object.to_json()
 }
@@ -521,9 +521,9 @@ pub(all) struct Repository {
   archived : Bool
   disabled : Bool
   visibility : String
-  pushed_at : String
-  created_at : String
-  updated_at : String
+  pushed_at : DateTime
+  created_at : DateTime
+  updated_at : DateTime
   permissions : Permissions
   allow_rebase_merge : Bool
   temp_clone_token : String
@@ -615,9 +615,9 @@ pub impl @json.FromJson for Repository with fn from_json(json, path) {
     archived: fields.required("archived", read_bool()),
     disabled: fields.required("disabled", read_bool()),
     visibility: fields.required("visibility", read_string()),
-    pushed_at: fields.required("pushed_at", read_string()),
-    created_at: fields.required("created_at", read_string()),
-    updated_at: fields.required("updated_at", read_string()),
+    pushed_at: fields.required("pushed_at", read_value()),
+    created_at: fields.required("created_at", read_value()),
+    updated_at: fields.required("updated_at", read_value()),
     permissions: fields.required("permissions", read_value()),
     allow_rebase_merge: fields.required("allow_rebase_merge", read_bool()),
     temp_clone_token: fields.required("temp_clone_token", read_string()),
@@ -710,9 +710,9 @@ pub impl @json.ToJson for Repository with fn to_json(self) {
   object.required("archived", self.archived, write_bool())
   object.required("disabled", self.disabled, write_bool())
   object.required("visibility", self.visibility, write_string())
-  object.required("pushed_at", self.pushed_at, write_string())
-  object.required("created_at", self.created_at, write_string())
-  object.required("updated_at", self.updated_at, write_string())
+  object.required("pushed_at", self.pushed_at, write_value())
+  object.required("created_at", self.created_at, write_value())
+  object.required("updated_at", self.updated_at, write_value())
   object.required("permissions", self.permissions, write_value())
   object.required("allow_rebase_merge", self.allow_rebase_merge, write_bool())
   object.required("temp_clone_token", self.temp_clone_token, write_string())
@@ -807,6 +807,119 @@ pub impl @json.ToJson for License with fn to_json(self) {
   object.required("html_url", self.html_url, write_string())
   object.rest(self.extra)
   object.to_json()
+}
+
+///|
+/// A date and a time of day with its offset from UTC, as RFC 3339 writes it,
+/// such as `2024-05-01T12:30:00Z`. It keeps the text, which is encoded as it
+/// was.
+#derive(Eq, Debug)
+pub struct DateTime {
+  text : String
+}
+
+///|
+/// The text as a date and time, if RFC 3339 allows it.
+pub fn DateTime::parse(text : String) -> DateTime? {
+  if is_date_time(text) {
+    Some({ text, })
+  } else {
+    None
+  }
+}
+
+///|
+pub fn DateTime::year(self : DateTime) -> Int32 {
+  ascii_number(self.text, 0, 4)
+}
+
+///|
+/// From 1 to 12.
+pub fn DateTime::month(self : DateTime) -> Int32 {
+  ascii_number(self.text, 5, 2)
+}
+
+///|
+pub fn DateTime::day(self : DateTime) -> Int32 {
+  ascii_number(self.text, 8, 2)
+}
+
+///|
+pub fn DateTime::hour(self : DateTime) -> Int32 {
+  ascii_number(self.text, 11, 2)
+}
+
+///|
+pub fn DateTime::minute(self : DateTime) -> Int32 {
+  ascii_number(self.text, 14, 2)
+}
+
+///|
+/// From 0 to 60, which is a leap second.
+pub fn DateTime::second(self : DateTime) -> Int32 {
+  ascii_number(self.text, 17, 2)
+}
+
+///|
+/// The fraction of the second in nanoseconds; digits after the ninth are
+/// dropped.
+pub fn DateTime::nanosecond(self : DateTime) -> Int32 {
+  let text = self.text
+  let mut nanos = 0
+  if text[19] == '.' {
+    let mut scale = 100000000
+    let mut i = 20
+    while scale > 0 && i < text.length() && is_ascii_digit(text[i]) {
+      nanos = nanos + ascii_number(text, i, 1) * scale
+      scale = scale / 10
+      i = i + 1
+    }
+  }
+  nanos
+}
+
+///|
+/// The offset from UTC in minutes: 0 for `Z`, 330 for `+05:30`.
+pub fn DateTime::offset_minutes(self : DateTime) -> Int32 {
+  let text = self.text
+  let sign = text.length() - 6
+  if sign < 19 || !(text[sign] == '+' || text[sign] == '-') {
+    return 0
+  }
+  let minutes = ascii_number(text, sign + 1, 2) * 60 +
+    ascii_number(text, sign + 4, 2)
+  if text[sign] == '-' {
+    -minutes
+  } else {
+    minutes
+  }
+}
+
+///|
+/// Seconds since 1970-01-01T00:00:00Z, without leap seconds: a second of 60
+/// counts as the first of the next minute.
+pub fn DateTime::unix_seconds(self : DateTime) -> Int64 {
+  let days = days_from_civil(self.year(), self.month(), self.day())
+  let seconds = self.hour() * 3600 + self.minute() * 60 + self.second()
+  days * 86400L + (seconds - self.offset_minutes() * 60).to_int64()
+}
+
+///|
+pub impl Show for DateTime with fn output(self, logger) {
+  logger.write_string(self.text)
+}
+
+///|
+pub impl @json.FromJson for DateTime with fn from_json(json, path) {
+  guard json is String(text) && is_date_time(text) else {
+    raise path.error("expected a date and time, such as 2024-05-01T12:30:00Z")
+  }
+  { text, }
+}
+
+///|
+pub impl @json.ToJson for DateTime with fn to_json(self) {
+  Json::string(self.text)
 }
 
 ///|
@@ -1002,4 +1115,102 @@ fn[T] write_nullable(write : (T) -> Json) -> (T?) -> Json {
       Some(value) => write(value)
     }
   }
+}
+
+///|
+fn is_ascii_digit(c : UInt16) -> Bool {
+  c >= '0' && c <= '9'
+}
+
+///|
+/// The number that `count` ASCII digits of the text from `start` write, or
+/// -1 if they are not all digits.
+fn ascii_number(text : String, start : Int32, count : Int32) -> Int32 {
+  if start < 0 || start + count > text.length() {
+    return -1
+  }
+  let mut value = 0
+  for i = start; i < start + count; i = i + 1 {
+    guard is_ascii_digit(text[i]) else { return -1 }
+    value = value * 10 + (text[i] - '0').to_int()
+  }
+  value
+}
+
+///|
+/// Whether `YYYY-MM-DD` is at `start`, with a day that the month has.
+fn is_date_at(text : String, start : Int32) -> Bool {
+  let year = ascii_number(text, start, 4)
+  let month = ascii_number(text, start + 5, 2)
+  let day = ascii_number(text, start + 8, 2)
+  text.length() >= start + 10 &&
+  year >= 0 &&
+  text[start + 4] == '-' &&
+  month >= 1 &&
+  month <= 12 &&
+  text[start + 7] == '-' &&
+  day >= 1 &&
+  day <= days_in_month(year, month)
+}
+
+///|
+fn days_in_month(year : Int32, month : Int32) -> Int32 {
+  match month {
+    2 =>
+      if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) {
+        29
+      } else {
+        28
+      }
+    4 | 6 | 9 | 11 => 30
+    _ => 31
+  }
+}
+
+///|
+/// Whether the text is `YYYY-MM-DDTHH:MM:SS`, then a fraction of the second
+/// if any, then `Z` or an offset such as `+05:30`.
+fn is_date_time(text : String) -> Bool {
+  let length = text.length()
+  guard length >= 20 &&
+    is_date_at(text, 0) &&
+    (text[10] == 'T' || text[10] == 't') &&
+    ascii_number(text, 11, 2) is (0..<=23) &&
+    text[13] == ':' &&
+    ascii_number(text, 14, 2) is (0..<=59) &&
+    text[16] == ':' &&
+    ascii_number(text, 17, 2) is (0..<=60) else {
+    return false
+  }
+  let mut i = 19
+  if text[i] == '.' {
+    i = i + 1
+    guard i < length && is_ascii_digit(text[i]) else { return false }
+    while i < length && is_ascii_digit(text[i]) {
+      i = i + 1
+    }
+  }
+  if i == length - 1 {
+    text[i] == 'Z' || text[i] == 'z'
+  } else {
+    i == length - 6 &&
+    (text[i] == '+' || text[i] == '-') &&
+    ascii_number(text, i + 1, 2) is (0..<=23) &&
+    text[i + 3] == ':' &&
+    ascii_number(text, i + 4, 2) is (0..<=59)
+  }
+}
+
+///|
+/// Days from 1970-01-01 to the date, by the algorithm `days_from_civil` of
+/// Howard Hinnant's "chrono-Compatible Low-Level Date Algorithms".
+fn days_from_civil(year : Int32, month : Int32, day : Int32) -> Int64 {
+  let y = if month <= 2 { year - 1 } else { year }
+  let era = (if y >= 0 { y } else { y - 399 }) / 400
+  let year_of_era = y - era * 400
+  let shifted_month = if month > 2 { month - 3 } else { month + 9 }
+  let day_of_year = (153 * shifted_month + 2) / 5 + day - 1
+  let leap_days = year_of_era / 4 - year_of_era / 100
+  let day_of_era = year_of_era * 365 + leap_days + day_of_year
+  era.to_int64() * 146097L + day_of_era.to_int64() - 719468L
 }
