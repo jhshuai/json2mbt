@@ -33,6 +33,7 @@ pub fn Diagnostic::to_string(Self) -> String
 pub struct Generated {
   code : String
   tests : String
+  schemas : Map[String, String]
   warnings : Array[Diagnostic]
 }
 

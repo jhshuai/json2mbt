@@ -8,6 +8,10 @@ pub struct Generated {
   /// A white-box test file (`*_wbtest.mbt`) for the same package that runs
   /// every sample through the code and checks that it comes back unchanged.
   tests : String
+  /// A JSON Schema (draft 2020-12) of each root, by its name: the JSON
+  /// values its decoder accepts, as far as JSON Schema can say it, to check
+  /// JSON with other tools.
+  schemas : Map[String, String]
   /// Where the types are less precise than they could be, such as a field
   /// typed as `Json` because it was only ever null.
   warnings : Array[Diagnostic]
@@ -170,7 +174,12 @@ pub fn generate(
       ],
     )
   }
-  { code, tests: write_tests(parsed), warnings: inference.warnings, }
+  let schemas = Map::from_iter(
+    types
+    .iter()
+    .map(root => (root.0, inference.schema(root.0, root.1, unknown_keys))),
+  )
+  { code, tests: write_tests(parsed), schemas, warnings: inference.warnings, }
 }
 
 ///|

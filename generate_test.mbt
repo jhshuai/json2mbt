@@ -382,6 +382,160 @@ test "objects whose keys are data become maps" {
 }
 
 ///|
+test "a JSON Schema of each root says what its decoder accepts" {
+  let generated = generate_root([
+    "{\"id\": 1, \"big\": 9007199254740993, \"plan\": null, \"ids\": {\"7\": 2.5}, \"v\": true}",
+    "{\"id\": 2, \"big\": 1, \"plan\": {\"name\": \"p\"}, \"ids\": {}, \"v\": \"s\", \"note\": null}",
+  ])
+  inspect(generated.schemas.keys().collect().join(", "), content="Root")
+  inspect(
+    generated.schemas["Root"],
+    content=(
+      #|{
+      #|  "$schema": "https://json-schema.org/draft/2020-12/schema",
+      #|  "title": "Root",
+      #|  "type": "object",
+      #|  "properties": {
+      #|    "id": {
+      #|      "type": "integer",
+      #|      "minimum": -2147483648,
+      #|      "maximum": 2147483647
+      #|    },
+      #|    "big": {
+      #|      "type": "integer",
+      #|      "minimum": -9223372036854775808,
+      #|      "maximum": 9223372036854775807
+      #|    },
+      #|    "plan": {
+      #|      "anyOf": [
+      #|        {
+      #|          "$ref": "#/$defs/Plan"
+      #|        },
+      #|        {
+      #|          "type": "null"
+      #|        }
+      #|      ]
+      #|    },
+      #|    "ids": {
+      #|      "type": "object",
+      #|      "additionalProperties": {
+      #|        "type": "number"
+      #|      }
+      #|    },
+      #|    "v": {
+      #|      "$ref": "#/$defs/V"
+      #|    },
+      #|    "note": {
+      #|      "description": "Any JSON value: every value in the samples was null."
+      #|    }
+      #|  },
+      #|  "required": [
+      #|    "id",
+      #|    "big",
+      #|    "plan",
+      #|    "ids",
+      #|    "v"
+      #|  ],
+      #|  "$defs": {
+      #|    "Plan": {
+      #|      "type": "object",
+      #|      "properties": {
+      #|        "name": {
+      #|          "type": "string"
+      #|        }
+      #|      },
+      #|      "required": [
+      #|        "name"
+      #|      ]
+      #|    },
+      #|    "V": {
+      #|      "anyOf": [
+      #|        {
+      #|          "type": "boolean"
+      #|        },
+      #|        {
+      #|          "type": "string"
+      #|        }
+      #|      ]
+      #|    }
+      #|  }
+      #|}
+      #|
+    ),
+  )
+}
+
+///|
+test "the schema of a tagged enum, with unknown keys rejected" {
+  let generated = generate_root(
+    ["{\"kind\": \"a\", \"x\": [1]}", "{\"kind\": \"b\"}"],
+    tags=["/kind"],
+    unknown_keys=Reject,
+  )
+  inspect(
+    generated.schemas["Root"],
+    content=(
+      #|{
+      #|  "$schema": "https://json-schema.org/draft/2020-12/schema",
+      #|  "title": "Root",
+      #|  "anyOf": [
+      #|    {
+      #|      "$ref": "#/$defs/ARoot"
+      #|    },
+      #|    {
+      #|      "$ref": "#/$defs/BRoot"
+      #|    }
+      #|  ],
+      #|  "$defs": {
+      #|    "ARoot": {
+      #|      "type": "object",
+      #|      "properties": {
+      #|        "kind": {
+      #|          "const": "a"
+      #|        },
+      #|        "x": {
+      #|          "type": "array",
+      #|          "items": {
+      #|            "type": "integer",
+      #|            "minimum": -2147483648,
+      #|            "maximum": 2147483647
+      #|          }
+      #|        }
+      #|      },
+      #|      "required": [
+      #|        "kind",
+      #|        "x"
+      #|      ],
+      #|      "additionalProperties": false
+      #|    },
+      #|    "BRoot": {
+      #|      "type": "object",
+      #|      "properties": {
+      #|        "kind": {
+      #|          "const": "b"
+      #|        }
+      #|      },
+      #|      "required": [
+      #|        "kind"
+      #|      ],
+      #|      "additionalProperties": false
+      #|    }
+      #|  }
+      #|}
+      #|
+    ),
+  )
+  // Unknown keys kept, and so an object with another string at the key.
+  let kept = generate_root(["{\"kind\": \"a\"}"], tags=["/kind"])
+  inspect(
+    @json.parse(kept.schemas["Root"]).stringify(),
+    content=(
+      #|{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Root","anyOf":[{"$ref":"#/$defs/ARoot"},{"type":"object","properties":{"kind":{"type":"string","not":{"enum":["a"]}}},"required":["kind"]}],"$defs":{"ARoot":{"type":"object","properties":{"kind":{"const":"a"}},"required":["kind"]}}}
+    ),
+  )
+}
+
+///|
 test "JSON Lines: every line that is not blank is a sample" {
   // A byte order mark, CRLF line ends and blank lines are all skipped.
   let text = "\u{FEFF}{\"n\": 1}\r\n\r\n \t\n{\"n\": 2.5, \"s\": \"x\"}\n"

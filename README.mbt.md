@@ -72,6 +72,9 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
   --test FILE            also write a white-box test, to name *_wbtest.mbt,
                          that runs every sample through the code and
                          checks that it comes back unchanged
+  --schema FILE          also write a JSON Schema (draft 2020-12) of the
+                         type, to check JSON with other tools; for one
+                         --name group only
   --reject-unknown-keys  make the decoders fail on a key that no sample
                          had, instead of keeping it in a field `extra`
   --int64                use Int64 for every integer, not only for those
@@ -121,13 +124,14 @@ output, so there use `-o` to keep warnings out of the code.
 
 ## A real example
 
-`examples/github_issue/` holds the code and the test that json2mbt wrote for
-four issues from GitHub's REST API description (MIT; where they come from is in
-`samples/SOURCE.md`):
+`examples/github_issue/` holds the code, the test and the schema that json2mbt
+wrote for four issues from GitHub's REST API description (MIT; where they come
+from is in `samples/SOURCE.md`):
 
 ```text
 cd examples/github_issue
-json2mbt --name Issue -o issue.mbt --test issue_wbtest.mbt samples/issue.json \
+json2mbt --name Issue -o issue.mbt --test issue_wbtest.mbt \
+  --schema issue.schema.json samples/issue.json \
   samples/issue-with-pinned-comment.json samples/issue-items-0.json \
   samples/issue-with-repo-items-0.json
 ```
@@ -284,6 +288,38 @@ fit, such as a missing key, `null` where none was seen, `1.5` for an
 `Int32`, or a string where an enum has no `String` variant. Keys that no sample had go into the field `extra`, and come back
 when encoding, unless `--reject-unknown-keys` makes them an error.
 
+## The JSON Schema
+
+`--schema FILE` writes a [JSON Schema](https://json-schema.org) (draft
+2020-12) of the type, for validators, editors and other languages: the values
+its decoder accepts. Each struct and enum it uses is in `$defs` under its
+MoonBit name.
+
+| MoonBit type          | Schema                                                   |
+| --------------------- | -------------------------------------------------------- |
+| `Bool`, `String`      | `"type": "boolean"`, `"type": "string"`                   |
+| `Int32`, `Int64`      | `"type": "integer"` with the `minimum` and `maximum` of the type |
+| `Double`              | `"type": "number"`                                       |
+| `Array[T]`            | `"type": "array"` with `items`                            |
+| `Map[String, T]`      | `"type": "object"` with `additionalProperties`            |
+| a struct              | `"type": "object"` with `properties` and `required`, and `"additionalProperties": false` with `--reject-unknown-keys` |
+| `T?`                  | `T` or `"type": "null"`                                   |
+| an enum by kind       | `anyOf` its variants                                      |
+| a tagged enum         | `anyOf` the structs, each with a `const` at the key, and an object with any other string there unless unknown keys are rejected |
+| `Json`                | any value, with the reason in `description`               |
+
+The schema is made to accept every sample it comes from, and
+`tools/check_generated.py --schemas` checks that it does for the corpus and
+the synthetic samples below, with the `jsonschema` package of Python; json2mbt
+itself does not run a validator. An integer is any
+number without a fraction, as in the decoders, so `1.0` is one. Where JSON
+Schema cannot say what the decoders do, the schema accepts more:
+
+- an `Int64` from 2^53 on written with a fraction or exponent, such as
+  `1e17`, which the decoder rejects rather than read through a Double;
+- a number too large for a Double, such as `1e400`, which the decoder
+  rejects as not finite.
+
 ## What "the same JSON value" means
 
 Before writing anything, json2mbt decodes and encodes every sample with a
@@ -364,7 +400,8 @@ then samples labelled with their lines. `generate` takes the roots, each a
 name and its samples, and the options
 `unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
 `AlwaysInt64`), `maps` (the places of `--map`) and `tags` (the keys of
-`--tag`). It gives the code, the test file and the warnings, or raises
+`--tag`). It gives the code, the test file, a JSON Schema of each root and the
+warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does, with `item=true` for a file of JSON Lines.
 
@@ -384,6 +421,7 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 - unknown keys kept in `extra`, or rejected;
 - the check that every sample comes back unchanged, and the test file;
 - JSON Lines, a sample per line, and samples from the standard input;
+- a JSON Schema of each type, checked against every sample;
 - the command, with every problem reported at once.
 
 Not implemented yet:
@@ -396,7 +434,6 @@ Not implemented yet:
 - telling maps from structs by more than the first character of the keys:
   objects keyed by names, such as currencies, are maps only when given;
 - string formats such as dates, which stay `String`;
-- a JSON Schema of the types (`--emit-schema`);
 - widening the types of earlier samples with new ones without the earlier
   samples, and a playground in the browser.
 
@@ -405,11 +442,12 @@ Not implemented yet:
 Beyond the unit tests, `tools/check_generated.py` runs the command on many
 samples, puts the code and the test for each into a package of a scratch
 module, and requires that `moon fmt` changes nothing, that
-`moon check --deny-warn` passes, and that the round-trip tests pass:
+`moon check --deny-warn` passes, and that the round-trip tests pass; with
+`--schemas`, also that every sample is valid against the schema of its type:
 
 ```text
 python3 tools/corpus.py corpus
-python3 tools/check_generated.py --target native --synthetic \
+python3 tools/check_generated.py --target native --synthetic --schemas \
   --cli _build/native/release/build/jhshuai/json2mbt-cli/main/main.exe corpus
 ```
 
@@ -424,9 +462,11 @@ places with every kind of value, maps, objects told apart by a key, roots that
 are not objects, files of JSON Lines with CRLF, blank lines and a byte order
 mark, the options, and a sample longer than moonc accepts in one definition. `samples/github-events.json` is also checked with `--tag /*/type`.
 
-CI runs both for wasm, wasm-gc, js and native. With 1.0.0-rc2, json2mbt
-accepts all 220 files, and the code for every one of them, for the events with
-`--tag`, and for the 33 synthetic roots, passes the three checks. 28 of the files have places with
+CI runs both for wasm, wasm-gc, js and native, and checks the schemas with
+jsonschema 4 from Ubuntu's `python3-jsonschema`, which knows draft 2020-12.
+With 1.0.0-rc2, json2mbt accepts all 220 files, and the code for every one of
+them, for the events with `--tag`, and for the 33 synthetic roots, passes the
+three checks, and every sample is valid against its schema. 28 of the files have places with
 several kinds of values, which give 165 enums, and 17 have maps, such as the
 responses of OpenAPI descriptions, keyed by HTTP status codes.
 

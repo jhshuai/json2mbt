@@ -63,7 +63,7 @@ test "help and argument errors" {
   inspect(same.status, content="2")
   inspect(
     same.stderr.split("\n").next().unwrap(),
-    content="error: the code and the test cannot go to the same file",
+    content="error: the code, the test and the schema need files of their own",
   )
 }
 
@@ -149,6 +149,26 @@ test "- reads standard input, and JSON Lines a sample per line" {
     .next()
     .unwrap(),
     content="error: - is given twice, but standard input is read once",
+  )
+}
+
+///|
+test "--schema writes a JSON Schema of the type" {
+  let files = [("user.json", "{\"id\": 1}")]
+  let outcome = run_on(["--schema", "user.schema.json", "user.json"], files)
+  inspect(outcome.status, content="0")
+  inspect(outcome.files[0].0, content="user.schema.json")
+  assert_true(outcome.files[0].1.contains("\"title\": \"User\""))
+  let first_line = (arguments : Array[String]) => {
+    run_on(arguments, files).stderr.split("\n").next().unwrap()
+  }
+  inspect(
+    first_line(["--schema", "s.json", "user.json", "--name", "B", "user.json"]),
+    content="error: --schema writes the schema of one type, but 2 --name groups are given",
+  )
+  inspect(
+    first_line(["--schema", "s.json", "--test", "s.json", "user.json"]),
+    content="error: the code, the test and the schema need files of their own",
   )
 }
 

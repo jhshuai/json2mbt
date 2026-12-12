@@ -1,0 +1,852 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Issue",
+  "type": "object",
+  "properties": {
+    "id": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "node_id": {
+      "type": "string"
+    },
+    "url": {
+      "type": "string"
+    },
+    "repository_url": {
+      "type": "string"
+    },
+    "labels_url": {
+      "type": "string"
+    },
+    "comments_url": {
+      "type": "string"
+    },
+    "events_url": {
+      "type": "string"
+    },
+    "html_url": {
+      "type": "string"
+    },
+    "number": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "state": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "body": {
+      "type": "string"
+    },
+    "user": {
+      "$ref": "#/$defs/User"
+    },
+    "pinned_comment": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/PinnedComment"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "labels": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Label"
+      }
+    },
+    "assignees": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/User"
+      }
+    },
+    "milestone": {
+      "$ref": "#/$defs/Milestone"
+    },
+    "locked": {
+      "type": "boolean"
+    },
+    "active_lock_reason": {
+      "type": "string"
+    },
+    "comments": {
+      "type": "integer",
+      "minimum": -2147483648,
+      "maximum": 2147483647
+    },
+    "pull_request": {
+      "$ref": "#/$defs/PullRequest"
+    },
+    "closed_at": {
+      "description": "Any JSON value: every value in the samples was null."
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "updated_at": {
+      "type": "string"
+    },
+    "closed_by": {
+      "$ref": "#/$defs/User"
+    },
+    "author_association": {
+      "type": "string"
+    },
+    "state_reason": {
+      "type": "string"
+    },
+    "assignee": {
+      "$ref": "#/$defs/User"
+    },
+    "repository": {
+      "$ref": "#/$defs/Repository"
+    }
+  },
+  "required": [
+    "id",
+    "node_id",
+    "url",
+    "repository_url",
+    "labels_url",
+    "comments_url",
+    "events_url",
+    "html_url",
+    "number",
+    "state",
+    "title",
+    "body",
+    "user",
+    "pinned_comment",
+    "labels",
+    "assignees",
+    "milestone",
+    "locked",
+    "active_lock_reason",
+    "comments",
+    "pull_request",
+    "closed_at",
+    "created_at",
+    "updated_at",
+    "author_association"
+  ],
+  "$defs": {
+    "User": {
+      "type": "object",
+      "properties": {
+        "login": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "avatar_url": {
+          "type": "string"
+        },
+        "gravatar_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "html_url": {
+          "type": "string"
+        },
+        "followers_url": {
+          "type": "string"
+        },
+        "following_url": {
+          "type": "string"
+        },
+        "gists_url": {
+          "type": "string"
+        },
+        "starred_url": {
+          "type": "string"
+        },
+        "subscriptions_url": {
+          "type": "string"
+        },
+        "organizations_url": {
+          "type": "string"
+        },
+        "repos_url": {
+          "type": "string"
+        },
+        "events_url": {
+          "type": "string"
+        },
+        "received_events_url": {
+          "type": "string"
+        },
+        "type": {
+          "type": "string"
+        },
+        "site_admin": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "login",
+        "id",
+        "node_id",
+        "avatar_url",
+        "gravatar_id",
+        "url",
+        "html_url",
+        "followers_url",
+        "following_url",
+        "gists_url",
+        "starred_url",
+        "subscriptions_url",
+        "organizations_url",
+        "repos_url",
+        "events_url",
+        "received_events_url",
+        "type",
+        "site_admin"
+      ]
+    },
+    "PinnedComment": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "html_url": {
+          "type": "string"
+        },
+        "body": {
+          "type": "string"
+        },
+        "user": {
+          "$ref": "#/$defs/User"
+        },
+        "pin": {
+          "$ref": "#/$defs/Pin"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "issue_url": {
+          "type": "string"
+        },
+        "author_association": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "node_id",
+        "url",
+        "html_url",
+        "body",
+        "user",
+        "pin",
+        "created_at",
+        "updated_at",
+        "issue_url",
+        "author_association"
+      ]
+    },
+    "Pin": {
+      "type": "object",
+      "properties": {
+        "pinned_at": {
+          "type": "string"
+        },
+        "pinned_by": {
+          "$ref": "#/$defs/User"
+        }
+      },
+      "required": [
+        "pinned_at",
+        "pinned_by"
+      ]
+    },
+    "Label": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "color": {
+          "type": "string"
+        },
+        "default": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "node_id",
+        "url",
+        "name",
+        "description",
+        "color",
+        "default"
+      ]
+    },
+    "Milestone": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "html_url": {
+          "type": "string"
+        },
+        "labels_url": {
+          "type": "string"
+        },
+        "id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "state": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "creator": {
+          "$ref": "#/$defs/User"
+        },
+        "open_issues": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "closed_issues": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "closed_at": {
+          "type": "string"
+        },
+        "due_on": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "html_url",
+        "labels_url",
+        "id",
+        "node_id",
+        "number",
+        "state",
+        "title",
+        "description",
+        "creator",
+        "open_issues",
+        "closed_issues",
+        "created_at",
+        "updated_at",
+        "closed_at",
+        "due_on"
+      ]
+    },
+    "PullRequest": {
+      "type": "object",
+      "properties": {
+        "url": {
+          "type": "string"
+        },
+        "html_url": {
+          "type": "string"
+        },
+        "diff_url": {
+          "type": "string"
+        },
+        "patch_url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "url",
+        "html_url",
+        "diff_url",
+        "patch_url"
+      ]
+    },
+    "Repository": {
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "full_name": {
+          "type": "string"
+        },
+        "owner": {
+          "$ref": "#/$defs/User"
+        },
+        "private": {
+          "type": "boolean"
+        },
+        "html_url": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "fork": {
+          "type": "boolean"
+        },
+        "url": {
+          "type": "string"
+        },
+        "archive_url": {
+          "type": "string"
+        },
+        "assignees_url": {
+          "type": "string"
+        },
+        "blobs_url": {
+          "type": "string"
+        },
+        "branches_url": {
+          "type": "string"
+        },
+        "collaborators_url": {
+          "type": "string"
+        },
+        "comments_url": {
+          "type": "string"
+        },
+        "commits_url": {
+          "type": "string"
+        },
+        "compare_url": {
+          "type": "string"
+        },
+        "contents_url": {
+          "type": "string"
+        },
+        "contributors_url": {
+          "type": "string"
+        },
+        "deployments_url": {
+          "type": "string"
+        },
+        "downloads_url": {
+          "type": "string"
+        },
+        "events_url": {
+          "type": "string"
+        },
+        "forks_url": {
+          "type": "string"
+        },
+        "git_commits_url": {
+          "type": "string"
+        },
+        "git_refs_url": {
+          "type": "string"
+        },
+        "git_tags_url": {
+          "type": "string"
+        },
+        "git_url": {
+          "type": "string"
+        },
+        "issue_comment_url": {
+          "type": "string"
+        },
+        "issue_events_url": {
+          "type": "string"
+        },
+        "issues_url": {
+          "type": "string"
+        },
+        "keys_url": {
+          "type": "string"
+        },
+        "labels_url": {
+          "type": "string"
+        },
+        "languages_url": {
+          "type": "string"
+        },
+        "merges_url": {
+          "type": "string"
+        },
+        "milestones_url": {
+          "type": "string"
+        },
+        "notifications_url": {
+          "type": "string"
+        },
+        "pulls_url": {
+          "type": "string"
+        },
+        "releases_url": {
+          "type": "string"
+        },
+        "ssh_url": {
+          "type": "string"
+        },
+        "stargazers_url": {
+          "type": "string"
+        },
+        "statuses_url": {
+          "type": "string"
+        },
+        "subscribers_url": {
+          "type": "string"
+        },
+        "subscription_url": {
+          "type": "string"
+        },
+        "tags_url": {
+          "type": "string"
+        },
+        "teams_url": {
+          "type": "string"
+        },
+        "trees_url": {
+          "type": "string"
+        },
+        "clone_url": {
+          "type": "string"
+        },
+        "mirror_url": {
+          "type": "string"
+        },
+        "hooks_url": {
+          "type": "string"
+        },
+        "svn_url": {
+          "type": "string"
+        },
+        "homepage": {
+          "type": "string"
+        },
+        "language": {
+          "description": "Any JSON value: every value in the samples was null."
+        },
+        "forks_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "stargazers_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "watchers_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "size": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "default_branch": {
+          "type": "string"
+        },
+        "open_issues_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "is_template": {
+          "type": "boolean"
+        },
+        "topics": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "has_issues": {
+          "type": "boolean"
+        },
+        "has_projects": {
+          "type": "boolean"
+        },
+        "has_wiki": {
+          "type": "boolean"
+        },
+        "has_pages": {
+          "type": "boolean"
+        },
+        "has_downloads": {
+          "type": "boolean"
+        },
+        "archived": {
+          "type": "boolean"
+        },
+        "disabled": {
+          "type": "boolean"
+        },
+        "visibility": {
+          "type": "string"
+        },
+        "pushed_at": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "updated_at": {
+          "type": "string"
+        },
+        "permissions": {
+          "$ref": "#/$defs/Permissions"
+        },
+        "allow_rebase_merge": {
+          "type": "boolean"
+        },
+        "temp_clone_token": {
+          "type": "string"
+        },
+        "allow_squash_merge": {
+          "type": "boolean"
+        },
+        "allow_auto_merge": {
+          "type": "boolean"
+        },
+        "delete_branch_on_merge": {
+          "type": "boolean"
+        },
+        "allow_merge_commit": {
+          "type": "boolean"
+        },
+        "subscribers_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "network_count": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "license": {
+          "$ref": "#/$defs/License"
+        },
+        "forks": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "open_issues": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        },
+        "watchers": {
+          "type": "integer",
+          "minimum": -2147483648,
+          "maximum": 2147483647
+        }
+      },
+      "required": [
+        "id",
+        "node_id",
+        "name",
+        "full_name",
+        "owner",
+        "private",
+        "html_url",
+        "description",
+        "fork",
+        "url",
+        "archive_url",
+        "assignees_url",
+        "blobs_url",
+        "branches_url",
+        "collaborators_url",
+        "comments_url",
+        "commits_url",
+        "compare_url",
+        "contents_url",
+        "contributors_url",
+        "deployments_url",
+        "downloads_url",
+        "events_url",
+        "forks_url",
+        "git_commits_url",
+        "git_refs_url",
+        "git_tags_url",
+        "git_url",
+        "issue_comment_url",
+        "issue_events_url",
+        "issues_url",
+        "keys_url",
+        "labels_url",
+        "languages_url",
+        "merges_url",
+        "milestones_url",
+        "notifications_url",
+        "pulls_url",
+        "releases_url",
+        "ssh_url",
+        "stargazers_url",
+        "statuses_url",
+        "subscribers_url",
+        "subscription_url",
+        "tags_url",
+        "teams_url",
+        "trees_url",
+        "clone_url",
+        "mirror_url",
+        "hooks_url",
+        "svn_url",
+        "homepage",
+        "language",
+        "forks_count",
+        "stargazers_count",
+        "watchers_count",
+        "size",
+        "default_branch",
+        "open_issues_count",
+        "is_template",
+        "topics",
+        "has_issues",
+        "has_projects",
+        "has_wiki",
+        "has_pages",
+        "has_downloads",
+        "archived",
+        "disabled",
+        "visibility",
+        "pushed_at",
+        "created_at",
+        "updated_at",
+        "permissions",
+        "allow_rebase_merge",
+        "temp_clone_token",
+        "allow_squash_merge",
+        "allow_auto_merge",
+        "delete_branch_on_merge",
+        "allow_merge_commit",
+        "subscribers_count",
+        "network_count",
+        "license",
+        "forks",
+        "open_issues",
+        "watchers"
+      ]
+    },
+    "Permissions": {
+      "type": "object",
+      "properties": {
+        "admin": {
+          "type": "boolean"
+        },
+        "push": {
+          "type": "boolean"
+        },
+        "pull": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "admin",
+        "push",
+        "pull"
+      ]
+    },
+    "License": {
+      "type": "object",
+      "properties": {
+        "key": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "spdx_id": {
+          "type": "string"
+        },
+        "node_id": {
+          "type": "string"
+        },
+        "html_url": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "key",
+        "name",
+        "url",
+        "spdx_id",
+        "node_id",
+        "html_url"
+      ]
+    }
+  }
+}

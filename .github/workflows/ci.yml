@@ -132,10 +132,15 @@ jobs:
       - name: Fetch the JSON inputs of quicktype's tests
         run: python3 tools/corpus.py "$RUNNER_TEMP/corpus"
 
-      - name: Code for the corpus and the synthetic samples is formatted, compiles and round-trips
+      - name: Install jsonschema, to check the samples against the schemas
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q python3-jsonschema
+
+      - name: Code for the corpus and the synthetic samples is formatted, compiles and round-trips, and the samples are valid against the schemas
         run: |
           python3 tools/check_generated.py --cli "$JSON2MBT" \
-            --target ${{ matrix.target }} --synthetic \
+            --target ${{ matrix.target }} --synthetic --schemas \
             --work "$RUNNER_TEMP/generated" "$RUNNER_TEMP/corpus"
 
   examples:

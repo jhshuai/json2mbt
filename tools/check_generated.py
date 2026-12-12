@@ -7,7 +7,10 @@ a scratch module, and then:
 
   - `moon fmt` must not change them,
   - `moon check --deny-warn` must pass,
-  - `moon test` must pass: every sample decodes and encodes back unchanged.
+  - `moon test` must pass: every sample decodes and encodes back unchanged,
+  - with --schemas, every sample is valid against the JSON Schema json2mbt
+    writes, as the `jsonschema` package of Python checks it, and the schema
+    is valid against its metaschema.
 
 A file that json2mbt rejects is listed with the reason; that is not a failure.
 Anything else is: json2mbt crashing, or code that fails one of the checks.
@@ -23,7 +26,7 @@ apart by a key, roots that are not objects, files of JSON Lines, the options,
 and a sample longer than one definition of MoonBit may be.
 
 Usage: python3 tools/check_generated.py --cli "COMMAND" --target TARGET
-           [--synthetic] [--work DIR] [PATH...]
+           [--synthetic] [--schemas] [--work DIR] [PATH...]
 
 COMMAND runs json2mbt, for example
 "_build/native/release/build/jhshuai/json2mbt-cli/main/main.exe" or
@@ -243,6 +246,45 @@ def groups_of(paths):
     return sorted(groups.items())
 
 
+def sample_values(path):
+    """The JSON values of a sample file: one, or one per line that is not
+    blank for JSON Lines, as json2mbt reads them."""
+    with open(path, encoding="utf-8-sig") as f:
+        text = f.read()
+    if path.lower().endswith((".jsonl", ".ndjson")):
+        return [(f"{path}:{n}", json.loads(line))
+                for n, line in enumerate(text.split("\n"), 1) if line.strip(" \t\r")]
+    return [(path, json.loads(text))]
+
+
+def check_schemas(cases):
+    """Every sample must be valid against the schema of its root. jsonschema
+    4 checks draft 2020-12; jsonschema 3 knows draft 7 at most, whose rules
+    for the keywords json2mbt uses are the same."""
+    import jsonschema
+    validator = getattr(jsonschema, "Draft202012Validator", None) or jsonschema.Draft7Validator
+    print(f"schemas checked with {validator.__name__} of jsonschema {jsonschema.__version__}")
+    failures = []
+    for label, path, paths in cases:
+        with open(path, encoding="utf-8") as f:
+            schema = json.load(f)
+        try:
+            validator.check_schema(schema)
+        except jsonschema.SchemaError as error:
+            failures.append(f"{label}: the schema is not valid: {error.message}")
+            continue
+        checker = validator(schema)
+        for sample in paths:
+            for name, value in sample_values(sample):
+                error = next(iter(checker.iter_errors(value)), None)
+                if error is not None:
+                    where = "/".join(str(p) for p in error.absolute_path)
+                    failures.append(f"{name}: not valid against {path} at /{where}: "
+                                    f"{error.message[:300]}")
+                    break
+    return failures
+
+
 def run(command, cwd=None):
     return subprocess.run(
         command, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
@@ -255,6 +297,7 @@ def main():
     parser.add_argument("--cli", required=True)
     parser.add_argument("--target", required=True)
     parser.add_argument("--synthetic", action="store_true")
+    parser.add_argument("--schemas", action="store_true")
     parser.add_argument("--work", default="_build/check_generated")
     parser.add_argument("paths", nargs="*")
     arguments = parser.parse_args()
@@ -286,6 +329,9 @@ def main():
     with open(os.path.join(module, "moon.mod"), "w") as f:
         f.write('name = "check/generated"\n\nversion = "0.0.1"\n')
     cli = shlex.split(arguments.cli)
+    schemas = os.path.join(work, "schemas")
+    os.makedirs(schemas)
+    schema_cases = []
     accepted, rejected, failures = [], [], []
     for i, (key, paths) in enumerate(groups_of(files)):
         package = os.path.join(module, f"p{i:03}")
@@ -298,16 +344,19 @@ def main():
         if arguments.synthetic:
             options += SYNTHETIC_OPTIONS.get(os.path.basename(key).split(".")[0], [])
         options += options_of.get(key, [])
+        schema = os.path.join(schemas, f"p{i:03}.json")
         result = run(cli + options + [
             "--name", "Sample",
             "-o", os.path.join(package, "types.mbt"),
             "--test", os.path.join(package, "types_wbtest.mbt"),
+            "--schema", schema,
         ] + paths)
         label = os.path.relpath(key)
         if result.returncode == 0:
             with open(os.path.join(package, "moon.pkg"), "w") as f:
                 f.write('import {\n  "moonbitlang/core/json",\n}\n')
             accepted.append((label, package))
+            schema_cases.append((label, schema, paths))
         elif result.returncode == 1 and result.stderr.startswith("error["):
             shutil.rmtree(package)
             codes = sorted({line.split("]")[0][6:] for line in result.stderr.splitlines()
@@ -353,6 +402,9 @@ def main():
                             f"{tested.stderr[-20000:]}")
         else:
             print(tested.stdout.strip().splitlines()[-1])
+
+    if arguments.schemas:
+        failures += check_schemas(schema_cases)
 
     print(f"{len(accepted)} accepted, {len(rejected)} rejected, "
           f"{len(failures)} failures")

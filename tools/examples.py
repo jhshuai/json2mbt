@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Keeps the examples what json2mbt writes for their samples.
 
-  python3 tools/examples.py check COMMAND   the code and tests of each example
+  python3 tools/examples.py check COMMAND   the code, tests and schema of each example
                                             are what COMMAND writes now
   python3 tools/examples.py write COMMAND   write them anew
   python3 tools/examples.py samples         the samples are the examples of the
@@ -38,6 +38,7 @@ EXAMPLES = [
         "name": "Issue",
         "code": "issue.mbt",
         "tests": "issue_wbtest.mbt",
+        "schema": "issue.schema.json",
         # File, and the example it is.
         "samples": [
             ("samples/issue.json", "issue"),
@@ -53,6 +54,7 @@ def generate(command, example, directory):
     """Runs json2mbt for the example, writing into `directory`."""
     code = os.path.join(directory, example["code"])
     tests = os.path.join(directory, example["tests"])
+    schema = os.path.join(directory, example["schema"])
     # The command runs in the directory of the example, so that the samples
     # keep their short names in the tests; files it names are taken from
     # where this script runs.
@@ -60,14 +62,14 @@ def generate(command, example, directory):
                for part in shlex.split(command)]
     result = subprocess.run(
         program
-        + ["--name", example["name"], "-o", code, "--test", tests]
+        + ["--name", example["name"], "-o", code, "--test", tests, "--schema", schema]
         + [path for path, _ in example["samples"]],
         cwd=os.path.join(ROOT, example["directory"]),
         capture_output=True, text=True, encoding="utf-8", errors="replace",
     )
     if result.returncode != 0:
         raise SystemExit(f"json2mbt failed for {example['directory']}:\n{result.stderr}")
-    return code, tests
+    return code, tests, schema
 
 
 def check(command):

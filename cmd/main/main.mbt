@@ -21,6 +21,9 @@ let usage : String =
   #|  --test FILE            also write a white-box test, to name *_wbtest.mbt,
   #|                         that runs every sample through the code and
   #|                         checks that it comes back unchanged
+  #|  --schema FILE          also write a JSON Schema (draft 2020-12) of the
+  #|                         type, to check JSON with other tools; for one
+  #|                         --name group only
   #|  --reject-unknown-keys  make the decoders fail on a key that no sample
   #|                         had, instead of keeping it in a field `extra`
   #|  --int64                use Int64 for every integer, not only for those
@@ -103,6 +106,7 @@ fn run(
   let groups : Array[Group] = []
   let mut output = None
   let mut test_output = None
+  let mut schema_output = None
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
   let mut lines = false
@@ -134,6 +138,11 @@ fn run(
       "--test" =>
         match value_of(argument) {
           Ok(path) => test_output = Some(path)
+          Err(outcome) => return outcome
+        }
+      "--schema" =>
+        match value_of(argument) {
+          Ok(path) => schema_output = Some(path)
           Err(outcome) => return outcome
         }
       "--map" =>
@@ -170,8 +179,18 @@ fn run(
       return usage_error("--name \{name} has no samples after it")
     }
   }
-  if output is Some(path) && test_output == Some(path) {
-    return usage_error("the code and the test cannot go to the same file")
+  let outputs = [output, test_output, schema_output].filter(path => {
+    path is Some(_)
+  })
+  if Set::from_array(outputs).length() < outputs.length() {
+    return usage_error(
+      "the code, the test and the schema need files of their own",
+    )
+  }
+  if schema_output is Some(_) && groups.length() > 1 {
+    return usage_error(
+      "--schema writes the schema of one type, but \{groups.length()} --name groups are given",
+    )
   }
   if groups
     .iter()
@@ -243,6 +262,9 @@ fn run(
   }
   if test_output is Some(path) {
     files.push((path, generated.tests))
+  }
+  if schema_output is Some(path) {
+    files.push((path, generated.schemas[roots[0].name]))
   }
   { stdout, stderr: render(generated.warnings), files, status: 0, }
 }
