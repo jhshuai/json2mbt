@@ -179,8 +179,11 @@ fn write_tests(roots : Array[(String, Array[(String, Json)])]) -> String {
       out.write_string("}\n")
     }
   }
-  out.write_char('\n')
-  out.write_string(test_helpers)
+  // Without a test, the helpers would be unused.
+  if count > 0 {
+    out.write_char('\n')
+    out.write_string(test_helpers)
+  }
   out.to_string()
 }
 

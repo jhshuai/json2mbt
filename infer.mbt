@@ -74,7 +74,7 @@ priv struct Node {
   /// the key. Every node shares it, and looks up its own place when made.
   tags : Map[String, String]
   /// The key that tells the objects here apart, if this is such a place.
-  tag : String?
+  mut tag : String?
   mut values : Int32
   mut nulls : Int32
   mut bools : Int32
@@ -169,12 +169,7 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
         }
       }
     }
-    String(text) => {
-      self.strings = self.strings + 1
-      if format_of(text) is Some(format) {
-        self.formatted[format.index()] += 1
-      }
-    }
+    String(text) => self.add_string(text)
     Array(items) => {
       self.arrays = self.arrays + 1
       if items.length() > 0 {
@@ -206,6 +201,15 @@ fn Node::add(self : Node, json : Json, path : Path, label : String) -> Unit {
         field.node.add(value, Key(path, key), label)
       }
     }
+  }
+}
+
+///|
+/// Folds a string into the node, which has counted it as a value.
+fn Node::add_string(self : Node, text : String) -> Unit {
+  self.strings = self.strings + 1
+  if format_of(text) is Some(format) {
+    self.formatted[format.index()] += 1
   }
 }
 
@@ -759,10 +763,16 @@ fn Inference::resolve_number(self : Inference, node : Node) -> Ty {
   }
   if node.fractions > 0 {
     if node.beyond_double is Some(example) {
+      // An example without text is the Int64 of a saved schema.
+      let integer = if example.text == "" {
+        "the integers of Int64 that \{example.sample} has here may be beyond what a Double holds"
+      } else {
+        "a Double cannot hold the integer \{example.text} in \{example.sample} at \{display_pattern(example.pointer)} exactly"
+      }
       self.warn(
         "inexact-number",
         node.pattern,
-        "the numbers here have fractions, and a Double cannot hold the integer \{example.text} in \{example.sample} at \{display_pattern(example.pointer)} exactly; typed as Json, which keeps every digit",
+        "the numbers here have fractions, and \{integer}; typed as Json, which keeps every digit",
       )
       return Json(
         "a Double cannot hold an integer in the samples exactly, and other numbers have fractions",

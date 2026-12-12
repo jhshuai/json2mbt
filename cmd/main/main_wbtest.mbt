@@ -162,6 +162,39 @@ test "--no-formats keeps dates String" {
 }
 
 ///|
+test "--widen widens the type of a schema with new samples" {
+  let first = run_on(["--schema", "user.schema.json", "user.json"], [
+    ("user.json", "{\"id\": 1}"),
+  ])
+  let schema = first.files[0].1
+  let files = [("user.schema.json", schema), ("new.json", "{\"id\": 1.5}")]
+  let widened = run_on(["--widen", "user.schema.json", "new.json"], files)
+  inspect(widened.status, content="0")
+  // Named after the first sample, as without --widen.
+  assert_true(widened.stdout.contains("pub(all) struct New {\n  id : Double\n"))
+  // A schema alone is named after its title.
+  let again = run_on(["--widen", "user.schema.json"], files)
+  assert_true(again.stdout.contains("pub(all) struct User {\n  id : Int32\n"))
+  let first_line = (arguments : Array[String]) => {
+    run_on(arguments, files).stderr.split("\n").next().unwrap()
+  }
+  inspect(
+    first_line([
+      "--widen", "user.schema.json", "new.json", "--name", "B", "new.json",
+    ]),
+    content="error: --widen widens the type of one --name group, but 2 are given",
+  )
+  inspect(
+    first_line(["--widen", "new.json"]),
+    content="error[invalid-schema] new.json: it has no \"title\" to name the type",
+  )
+  inspect(
+    first_line(["--widen", "missing.json"]),
+    content="error[cannot-read] missing.json: no such file",
+  )
+}
+
+///|
 test "--schema writes a JSON Schema of the type" {
   let files = [("user.json", "{\"id\": 1}")]
   let outcome = run_on(["--schema", "user.schema.json", "user.json"], files)

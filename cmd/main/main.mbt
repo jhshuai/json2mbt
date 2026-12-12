@@ -24,6 +24,12 @@ let usage : String =
   #|  --schema FILE          also write a JSON Schema (draft 2020-12) of the
   #|                         type, to check JSON with other tools; for one
   #|                         --name group only
+  #|  --widen SCHEMA         widen the type of a JSON Schema that json2mbt wrote
+  #|                         before with --schema: the new type fits the
+  #|                         samples the schema was made from as well as the
+  #|                         new ones, of which there may be none, and then
+  #|                         is named after the schema unless --name is given;
+  #|                         for one --name group only
   #|  --reject-unknown-keys  make the decoders fail on a key that no sample
   #|                         had, instead of keeping it in a field `extra`
   #|  --int64                use Int64 for every integer, not only for those
@@ -98,6 +104,31 @@ priv struct Group {
 }
 
 ///|
+/// The text of a file that was `read`, or `None` after writing why it cannot
+/// be read to `problems`.
+fn read_text(
+  label : String,
+  read : Result[Bytes, String],
+  problems : StringBuilder,
+) -> String? {
+  let bytes = match read {
+    Ok(bytes) => bytes
+    Err(reason) => {
+      problems.write_string("error[cannot-read] \{label}: \{reason}\n")
+      return None
+    }
+  }
+  Some(@utf8.decode(bytes)) catch {
+    _ => {
+      problems.write_string(
+        "error[invalid-utf8] \{label}: the text is not UTF-8\n  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first\n",
+      )
+      None
+    }
+  }
+}
+
+///|
 /// Runs json2mbt on the arguments, reading files with `read_file` and
 /// standard input with `read_stdin`, which give the bytes or why they cannot
 /// be read.
@@ -110,6 +141,7 @@ fn run(
   let mut output = None
   let mut test_output = None
   let mut schema_output = None
+  let mut widen_path = None
   let mut unknown_keys = @json2mbt.UnknownKeys::Keep
   let mut integers = @json2mbt.Integers::Smallest
   let mut lines = false
@@ -149,6 +181,11 @@ fn run(
           Ok(path) => schema_output = Some(path)
           Err(outcome) => return outcome
         }
+      "--widen" =>
+        match value_of(argument) {
+          Ok(path) => widen_path = Some(path)
+          Err(outcome) => return outcome
+        }
       "--map" =>
         match value_of(argument) {
           Ok(pointer) => maps.push(pointer)
@@ -176,10 +213,17 @@ fn run(
     i = i + 1
   }
   if groups.length() == 0 {
-    return usage_error("no samples")
+    // A saved schema alone gives its type again.
+    guard widen_path is Some(_) else { return usage_error("no samples") }
+    groups.push({ name: None, paths: [], })
+  }
+  if widen_path is Some(_) && groups.length() > 1 {
+    return usage_error(
+      "--widen widens the type of one --name group, but \{groups.length()} are given",
+    )
   }
   for group in groups {
-    if group.paths.length() == 0 {
+    if group.paths.length() == 0 && widen_path is None {
       let name = group.name.unwrap_or("")
       return usage_error("--name \{name} has no samples after it")
     }
@@ -207,27 +251,21 @@ fn run(
   }
   // Read every file, and report every one that cannot be read.
   let problems = StringBuilder()
+  let widen = match widen_path {
+    None => None
+    Some(path) =>
+      match read_text(path, read_file(path), problems) {
+        Some(text) => Some(@json2mbt.SavedSchema::{ label: path, text, })
+        None => None
+      }
+  }
   let roots = []
   for group in groups {
     let samples = []
     for path in group.paths {
       let label = if path == "-" { stdin_label } else { path }
       let read = if path == "-" { read_stdin() } else { read_file(path) }
-      let bytes = match read {
-        Ok(bytes) => bytes
-        Err(reason) => {
-          problems.write_string("error[cannot-read] \{label}: \{reason}\n")
-          continue
-        }
-      }
-      let text = @utf8.decode(bytes) catch {
-        _ => {
-          problems.write_string(
-            "error[invalid-utf8] \{label}: the text is not UTF-8\n  hint: JSON exchanged between systems must be UTF-8 (RFC 8259); convert it first\n",
-          )
-          continue
-        }
-      }
+      guard read_text(label, read, problems) is Some(text) else { continue }
       samples.push(
         @json2mbt.Sample::new(
           label,
@@ -236,11 +274,26 @@ fn run(
         ),
       )
     }
-    let name = match (group.name, group.paths[0]) {
+    let name = match (group.name, group.paths.get(0)) {
       (Some(name), _) => name
-      (None, "-") => "Root"
-      (None, path) =>
+      (None, Some("-")) => "Root"
+      (None, Some(path)) =>
         @json2mbt.type_name_for(file_stem(path), item=is_json_lines(path))
+      (None, None) =>
+        match widen {
+          Some(saved) =>
+            match saved.title() {
+              Some(title) => title
+              None => {
+                problems.write_string(
+                  "error[invalid-schema] \{saved.label}: it has no \"title\" to name the type\n  hint: give --name\n",
+                )
+                continue
+              }
+            }
+          // Not read.
+          None => continue
+        }
     }
     roots.push(@json2mbt.Root::{ name, samples, })
   }
@@ -254,6 +307,10 @@ fn run(
     maps~,
     tags~,
     formats~,
+    widen=match widen {
+      Some(saved) => Map([(roots[0].name, saved)])
+      None => Map([])
+    },
   ) catch {
     GenerateError(diagnostics) =>
       return { stdout: "", stderr: render(diagnostics), files: [], status: 1, }

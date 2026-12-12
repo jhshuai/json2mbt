@@ -682,6 +682,256 @@ test "the schema of a string in a format has the format and a pattern" {
 }
 
 ///|
+/// Generates `Root` from the samples, widening the schema `saved`.
+fn widen_root(
+  texts : Array[String],
+  saved : String,
+  unknown_keys~ : @json2mbt.UnknownKeys = Keep,
+  tags~ : Array[String] = [],
+) -> @json2mbt.Generated raise @json2mbt.GenerateError {
+  let samples = texts.mapi((i, text) => @json2mbt.Sample::new("new\{i}", text))
+  @json2mbt.generate(
+    [{ name: "Root", samples, }],
+    unknown_keys~,
+    tags~,
+    widen=Map([("Root", { label: "root.schema.json", text: saved, })]),
+  )
+}
+
+///|
+test "widening: a schema and new samples give types that fit both" {
+  let earlier = generate_root([
+    (
+      #|{"id": 1, "name": "a", "tags": ["x"], "at": "2024-05-01T12:30:00Z",
+      #| "plan": {"name": "pro"}, "seen": null, "list": [], "v": true}
+    ),
+  ])
+  let widened = widen_root(
+    [
+      (
+        #|{"id": 3000000000, "tags": [], "at": "yesterday", "plan": null,
+        #| "seen": "2024-05-01", "list": [1], "v": "x", "score": 1.5}
+      ),
+    ],
+    earlier.schemas["Root"],
+  )
+  inspect(
+    structs(widened.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  id : Int64
+      #|  /// `None` when the key is missing.
+      #|  name : String?
+      #|  tags : Array[String]
+      #|  at : String
+      #|  /// `None` when the value is null.
+      #|  plan : Plan?
+      #|  /// `None` when the value is null.
+      #|  seen : Date?
+      #|  list : Array[Int32]
+      #|  v : V
+      #|  /// `None` when the key is missing.
+      #|  score : Double?
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) struct Plan {
+      #|  name : String
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum V {
+      #|  Bool(Bool)
+      #|  String(String)
+      #|}
+      #|
+      #|
+    ),
+  )
+  // Only the new sample is in the test file.
+  inspect(widened.tests.contains("Root: new0"), content="true")
+  inspect(widened.tests.contains("Root: s0"), content="false")
+}
+
+///|
+test "widening: a schema alone gives its code and schema again" {
+  let samples = [
+    (
+      #|{"events": [{"type": "push", "size": 1, "at": "2024-05-01"},
+      #|            {"type": "watch", "by": {"id": 9007199254740993}}],
+      #| "rates": {"1": 1.5, "2": null}, "empty": {}, "none": [], "only": null,
+      #| "huge": 123456789012345678901234567890, "fine": 0.1000000000000000000001,
+      #| "mixed": [1, "a", [true], {"k": 1}], "u": "123e4567-e89b-12d3-a456-426614174000",
+      #| "names": {"usd": "dollar"}}
+    ),
+    (
+      #|{"events": [], "rates": {}, "empty": {}, "none": [], "only": null,
+      #| "huge": 1, "fine": 2, "mixed": [2.5], "u": "123e4567-e89b-12d3-a456-426614174000",
+      #| "names": {"eur": "euro"}, "late": 1}
+    ),
+  ]
+  for unknown_keys in [@json2mbt.UnknownKeys::Keep, Reject] {
+    let samples = samples.mapi((i, text) => @json2mbt.Sample::new("s\{i}", text))
+    let first = @json2mbt.generate(
+      [{ name: "Root", samples, }],
+      unknown_keys~,
+      maps=["/names"],
+      tags=["/events/*/type"],
+    )
+    let again = @json2mbt.generate(
+      [{ name: "Root", samples: [], }],
+      unknown_keys~,
+      widen=Map([
+        ("Root", { label: "root.schema.json", text: first.schemas["Root"], }),
+      ]),
+    )
+    assert_true(again.code == first.code)
+    assert_true(again.schemas["Root"] == first.schemas["Root"])
+  }
+}
+
+///|
+test "widening: a map of the schema that new samples make Json" {
+  let earlier = generate_root(["{\"m\": {\"1\": 2}}"])
+  let widened = widen_root(
+    ["{\"m\": 123456789012345678901234567890}"],
+    earlier.schemas["Root"],
+  )
+  inspect(
+    structs(widened.code),
+    content=(
+      #|pub(all) struct Root {
+      #|  m : M
+      #|  /// Keys that no sample had, with their values. A key that is also a
+      #|  /// field above is left out when encoding.
+      #|  extra : Map[String, Json]
+      #|}
+      #|
+      #|pub(all) enum M {
+      #|  /// Json: an integer in the samples is beyond Int64.
+      #|  Number(Json)
+      #|  Object(Map[String, Int32])
+      #|}
+      #|
+      #|
+    ),
+  )
+}
+
+///|
+test "widening: integers of Int64 and new fractions are Json" {
+  let earlier = generate_root(["{\"n\": 3000000000}"])
+  let widened = widen_root(["{\"n\": 1.5}"], earlier.schemas["Root"])
+  inspect(
+    widened.warnings.map(w => w.to_string()).join("\n"),
+    content=(
+      #|warning[inexact-number] at /n: the numbers here have fractions, and the integers of Int64 that root.schema.json has here may be beyond what a Double holds; typed as Json, which keeps every digit
+    ),
+  )
+}
+
+///|
+/// The errors of widening the schema `saved` with a sample.
+fn widen_error(
+  saved : String,
+  unknown_keys~ : @json2mbt.UnknownKeys = Keep,
+  tags~ : Array[String] = [],
+) -> String {
+  try {
+    let _ = widen_root(["{\"a\": 1}"], saved, unknown_keys~, tags~)
+    "written"
+  } catch {
+    GenerateError(diagnostics) => diagnostics.map(d => d.to_string()).join("\n")
+  }
+}
+
+///|
+test "widening: what json2mbt cannot read in a schema" {
+  let dialect = "\"$schema\": \"https://json-schema.org/draft/2020-12/schema\""
+  inspect(
+    widen_error("{\n  \"type\": \"object\",\n}"),
+    content=(
+      #|error[invalid-json] root.schema.json:3:1: invalid character '}'
+    ),
+  )
+  inspect(
+    widen_error("{\"type\": \"object\"}"),
+    content=(
+      #|error[invalid-schema] root.schema.json: this is not a JSON Schema that json2mbt wrote: it has no "$schema": "https://json-schema.org/draft/2020-12/schema"
+      #|  hint: give a file that json2mbt wrote with --schema
+    ),
+  )
+  inspect(
+    widen_error(
+      "{\{dialect}, \"type\": \"object\", \"properties\": {\"a\": {\"type\": \"date\"}}}",
+    ),
+    content=(
+      #|error[invalid-schema] root.schema.json at /properties/a: json2mbt does not write the type "date"
+      #|  hint: give a file that json2mbt wrote with --schema, unchanged
+    ),
+  )
+  inspect(
+    widen_error(
+      "{\{dialect}, \"type\": \"object\", \"properties\": {\"a\": {\"$ref\": \"#/$defs/A\"}}, \"$defs\": {\"A\": {\"type\": \"object\", \"properties\": {\"b\": {\"$ref\": \"#/$defs/A\"}}}}}",
+    ),
+    content=(
+      #|error[invalid-schema] root.schema.json at /$defs/A/properties/b: the definition "A" refers to itself, which json2mbt does not write
+      #|  hint: give a file that json2mbt wrote with --schema, unchanged
+    ),
+  )
+  let rejecting = generate_root(["{\"a\": 1}"], unknown_keys=Reject).schemas["Root"]
+  inspect(
+    widen_error(rejecting),
+    content=(
+      #|error[invalid-schema] root.schema.json at the root: the objects here rejected unknown keys when the schema was written
+      #|  hint: give --reject-unknown-keys again
+    ),
+  )
+  let tagged = generate_root(["{\"a\": 1, \"t\": \"x\"}"], tags=["/t"]).schemas["Root"]
+  inspect(
+    widen_error(tagged, tags=["/a"]),
+    content=(
+      #|error[invalid-schema] root.schema.json at the root: the objects here were told apart by "t" when the schema was written, not by "a"
+      #|  hint: give the key that tells them apart as then
+    ),
+  )
+  let unknown = try {
+    let _ = @json2mbt.generate(
+      [{ name: "Root", samples: [@json2mbt.Sample::new("s", "1")], }],
+      widen=Map([("Other", { label: "other.schema.json", text: "{}", })]),
+    )
+    "written"
+  } catch {
+    GenerateError(diagnostics) => diagnostics.map(d => d.to_string()).join("\n")
+  }
+  inspect(
+    unknown,
+    content=(
+      #|error[invalid-schema] other.schema.json: the schema is given to widen "Other", but no root has that name
+    ),
+  )
+  // A broken sample and a broken schema are reported at once.
+  let both = try {
+    let _ = widen_root(["[1, 2"], "{\"type\": \"object\"}")
+    "written"
+  } catch {
+    GenerateError(diagnostics) => diagnostics.map(d => d.to_string()).join("\n")
+  }
+  inspect(
+    both,
+    content=(
+      #|error[invalid-schema] root.schema.json: this is not a JSON Schema that json2mbt wrote: it has no "$schema": "https://json-schema.org/draft/2020-12/schema"
+      #|  hint: give a file that json2mbt wrote with --schema
+      #|error[invalid-json] new0: unexpected end of file
+    ),
+  )
+}
+
+///|
 test "JSON Lines: every line that is not blank is a sample" {
   // A byte order mark, CRLF line ends and blank lines are all skipped.
   let text = "\u{FEFF}{\"n\": 1}\r\n\r\n \t\n{\"n\": 2.5, \"s\": \"x\"}\n"

@@ -42,6 +42,12 @@ pub struct Generated {
 /// `2024-05-01`, or all UUIDs gets the type `DateTime`, `Date` or `Uuid`,
 /// which the generated code defines: it checks the text when decoding, keeps
 /// it for encoding, and gives its parts. Without, they are `String`.
+///
+/// `widen` gives roots, by name, a JSON Schema that json2mbt wrote for them
+/// before. Its values are taken as those of samples, so that the types fit
+/// the samples it was made from as well as the new ones, which need not be
+/// at hand. A root with a schema may have no samples. Only the new samples
+/// are checked and go into the test file.
 pub fn generate(
   roots : Array[Root],
   unknown_keys~ : UnknownKeys = Keep,
@@ -49,6 +55,7 @@ pub fn generate(
   maps~ : Array[String] = [],
   tags~ : Array[String] = [],
   formats~ : Bool = true,
+  widen~ : Map[String, SavedSchema] = Map([]),
 ) -> Generated raise GenerateError {
   let errors = []
   let names : Set[String] = Set([])
@@ -80,7 +87,7 @@ pub fn generate(
       )
     }
     names.insert(root.name)
-    if root.samples.length() == 0 {
+    if root.samples.length() == 0 && !widen.contains(root.name) {
       errors.push(
         error_at(
           "no-samples",
@@ -112,7 +119,28 @@ pub fn generate(
         )
     }
   }
-  // Parse everything first, so that every broken sample is reported at once.
+  for name, saved in widen {
+    if !names.contains(name) {
+      errors.push(
+        error_at(
+          "invalid-schema",
+          "the schema is given to widen \{quote(name)}, but no root has that name",
+          sample=saved.label,
+        ),
+      )
+    }
+  }
+  let inference = Inference::new(integers, unknown_keys~, maps~, formats~)
+  // The saved schemas first, as the earlier samples would have been.
+  let nodes = roots.map(root => {
+    let node = Node::new("", tag_keys)
+    if widen.get(root.name) is Some(saved) {
+      inference.add_schema(node, saved, errors)
+    }
+    node
+  })
+  // Parse everything first, so that every broken sample and schema is
+  // reported at once.
   let parsed = roots.map(root => {
     let samples = []
     for sample in root.samples {
@@ -123,10 +151,9 @@ pub fn generate(
   if errors.length() > 0 {
     raise GenerateError(errors)
   }
-  let inference = Inference::new(integers, unknown_keys~, maps~, formats~)
-  let types = parsed.map(root => {
+  let types = parsed.mapi((i, root) => {
     let (name, samples) = root
-    let node = Node::new("", tag_keys)
+    let node = nodes[i]
     for sample in samples {
       node.add(sample.1, Top, sample.0)
     }

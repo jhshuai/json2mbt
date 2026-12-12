@@ -8,6 +8,9 @@ a scratch module, and then:
   - `moon fmt` must not change them,
   - `moon check --deny-warn` must pass,
   - `moon test` must pass: every sample decodes and encodes back unchanged,
+  - the schema of each root, widened alone, gives the same code and schema;
+    and for roots with more than one sample, the schema of the first half,
+    widened with the rest, gives code that every sample goes through,
   - with --schemas, every sample is valid against the JSON Schema json2mbt
     writes, as the `jsonschema` package of Python checks it, and the schema
     is valid against its metaschema.
@@ -321,6 +324,138 @@ def check_schemas(cases):
     return failures
 
 
+def widen(cli, work, cases, failures):
+    """Widening, for every root that json2mbt accepted. Its schema alone must
+    give the same code and schema again, without --tag and --map, which the
+    schema keeps. And where it has more than one sample, the schema of the
+    first half of them, widened with the rest, must give code that every
+    sample goes through: the package of that code gets the test file of all
+    the samples. Gives those packages, how many split, and the codes of the
+    errors with which json2mbt rejected first halves alone."""
+    packages = []
+    split = 0
+    unsplit = {}
+    for label, package, schema, paths, options, name in cases:
+        base = os.path.basename(package)
+        kept = [o for o in options if o in ("--reject-unknown-keys", "--int64")]
+        again = os.path.join(work, "again", base)
+        os.makedirs(again)
+        result = run(cli + kept + [
+            "--widen", schema,
+            "-o", os.path.join(again, "types.mbt"),
+            "--schema", os.path.join(again, "schema.json"),
+        ])
+        if result.returncode != 0:
+            failures.append(f"{label}: json2mbt cannot widen its schema alone:\n"
+                            f"{result.stderr[:2000]}")
+            continue
+        for written, original in (("types.mbt", os.path.join(package, "types.mbt")),
+                                  ("schema.json", schema)):
+            with open(os.path.join(again, written), "rb") as a, open(original, "rb") as b:
+                if a.read() != b.read():
+                    failures.append(f"{label}: its schema alone gives other {written}: "
+                                    f"diff {original} {os.path.join(again, written)}")
+        halves = split_samples(paths, os.path.join(work, "halves", base))
+        if halves is None:
+            continue
+        first, rest = halves
+        os.makedirs(os.path.join(work, "halves", base), exist_ok=True)
+        part = os.path.join(work, "halves", base, "first.schema.json")
+        result = run(cli + options + ["--name", name, "--schema", part] + first)
+        if result.returncode != 0:
+            # Such as a place given with --tag that the first half lacks.
+            for code in sorted({line.split("]")[0][6:] for line in result.stderr.splitlines()
+                                if line.startswith("error[")}) or ["none"]:
+                unsplit[code] = unsplit.get(code, 0) + 1
+            continue
+        split += 1
+        widened = package + "w"
+        os.makedirs(widened)
+        result = run(cli + options + [
+            "--name", name, "--widen", part,
+            "-o", os.path.join(widened, "types.mbt"),
+        ] + rest)
+        if result.returncode != 0:
+            shutil.rmtree(widened)
+            failures.append(f"{label}: json2mbt cannot widen the schema of the first "
+                            f"samples with the rest:\n{result.stderr[:2000]}")
+            continue
+        shutil.copy(os.path.join(package, "types_wbtest.mbt"), widened)
+        shutil.copy(os.path.join(package, "moon.pkg"), widened)
+        packages.append((label + " (widened)", widened))
+    return packages, split, unsplit
+
+
+def split_samples(paths, directory):
+    """The samples in two halves, or None: files; or the lines of one file of
+    JSON Lines, or the items of one array, written to `directory`."""
+    if len(paths) > 1:
+        middle = len(paths) // 2
+        return paths[:middle], paths[middle:]
+    try:
+        with open(paths[0], encoding="utf-8-sig") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError):
+        return None
+    if paths[0].lower().endswith(".jsonl"):
+        lines = [line for line in text.split("\n") if line.strip(" \t\r")]
+        if len(lines) < 2:
+            return None
+        middle = len(lines) // 2
+        parts = ("\n".join(lines[:middle]) + "\n", "\n".join(lines[middle:]) + "\n")
+        extension = ".jsonl"
+    else:
+        items = array_items(text)
+        if items is None or len(items) < 2:
+            return None
+        middle = len(items) // 2
+        parts = ("[" + ",".join(items[:middle]) + "]", "[" + ",".join(items[middle:]) + "]")
+        extension = ".json"
+    os.makedirs(directory, exist_ok=True)
+    halves = []
+    for name, part in zip(("first", "rest"), parts):
+        path = os.path.join(directory, name + extension)
+        with open(path, "w", encoding="utf-8", newline="\n") as f:
+            f.write(part)
+        halves.append([path])
+    return halves[0], halves[1]
+
+
+def array_items(text):
+    """The text of each item of the array that `text` is, as written, or None
+    if it is not an array of valid JSON."""
+    try:
+        json.loads(text)
+    except ValueError:
+        return None
+    text = text.strip(" \t\r\n")
+    if not text.startswith("["):
+        return None
+    items, depth, start, in_string, escaped = [], 0, 1, False, False
+    for i, c in enumerate(text):
+        if in_string:
+            if escaped:
+                escaped = False
+            elif c == "\\":
+                escaped = True
+            elif c == '"':
+                in_string = False
+        elif c == '"':
+            in_string = True
+        elif c in "[{":
+            depth += 1
+        elif c in "]}":
+            depth -= 1
+            if depth == 0:
+                item = text[start:i].strip(" \t\r\n")
+                if item:
+                    items.append(item)
+        elif c == "," and depth == 1:
+            items.append(text[start:i].strip(" \t\r\n"))
+            start = i + 1
+    return items
+
+
 def run(command, cwd=None):
     return subprocess.run(
         command, cwd=cwd, capture_output=True, text=True, encoding="utf-8",
@@ -368,6 +503,7 @@ def main():
     schemas = os.path.join(work, "schemas")
     os.makedirs(schemas)
     schema_cases = []
+    widen_cases = []
     accepted, rejected, failures = [], [], []
     for i, (key, paths) in enumerate(groups_of(files)):
         package = os.path.join(module, f"p{i:03}")
@@ -396,6 +532,7 @@ def main():
                 f.write('import {\n  "moonbitlang/core/json",\n}\n')
             accepted.append((label, package))
             schema_cases.append((label, schema, paths))
+            widen_cases.append((label, package, schema, paths, options, name))
         elif result.returncode == 1 and result.stderr.startswith("error["):
             shutil.rmtree(package)
             codes = sorted({line.split("]")[0][6:] for line in result.stderr.splitlines()
@@ -405,6 +542,9 @@ def main():
             shutil.rmtree(package)
             failures.append(f"{label}: json2mbt exited with {result.returncode}\n"
                             f"{result.stdout}{result.stderr}")
+
+    widened, split, unsplit = widen(cli, work, widen_cases, failures)
+    accepted += widened
 
     # The code must be laid out as `moon fmt` lays it out.
     before = {}
@@ -445,7 +585,11 @@ def main():
     if arguments.schemas:
         failures += check_schemas(schema_cases)
 
-    print(f"{len(accepted)} accepted, {len(rejected)} rejected, "
+    print(f"widening: the schemas of {len(widen_cases)} roots alone gave their code "
+          f"again; {split} roots split: the schema of the first half of their samples, "
+          f"widened with the rest, gave {len(widened)} packages; first halves rejected: "
+          f"{', '.join(f'{code} {n}' for code, n in sorted(unsplit.items())) or 'none'}")
+    print(f"{len(accepted) - len(widened)} accepted, {len(rejected)} rejected, "
           f"{len(failures)} failures")
     for label, codes in rejected:
         print(f"  rejected {label}: {codes}")

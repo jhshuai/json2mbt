@@ -75,6 +75,12 @@ json2mbt [OPTIONS] [--name NAME] SAMPLE... [--name NAME SAMPLE...]...
   --schema FILE          also write a JSON Schema (draft 2020-12) of the
                          type, to check JSON with other tools; for one
                          --name group only
+  --widen SCHEMA         widen the type of a JSON Schema that json2mbt wrote
+                         before with --schema: the new type fits the
+                         samples the schema was made from as well as the
+                         new ones, of which there may be none, and then
+                         is named after the schema unless --name is given;
+                         for one --name group only
   --reject-unknown-keys  make the decoders fail on a key that no sample
                          had, instead of keeping it in a field `extra`
   --int64                use Int64 for every integer, not only for those
@@ -364,6 +370,78 @@ Schema cannot say what the decoders do, the schema accepts more:
   knows months and hours, but not how many days each month has, and
   validators need not check `format`.
 
+## Widening a type
+
+The schema that `--schema` writes keeps what the samples showed of the type,
+and `--widen` reads it back as if it were those samples. So a type can be
+widened with new samples when the earlier ones are gone, too large to keep, or
+not yours:
+
+```text
+json2mbt --name Issue --schema issue.schema.json -o issue.mbt may/*.json
+json2mbt --name Issue --widen issue.schema.json --schema issue.schema.json \
+  -o issue.mbt june/*.json
+```
+
+The second command gives types that every sample of May and June decodes
+into. A field that June lacks becomes optional, `Int32` becomes `Int64` for a
+larger integer, and a place that was always a date becomes `String` once a
+sample has other text there. With no new samples, the schema gives the same
+code and schema again, as the checks below confirm for every type they make.
+The test file has the new samples only. Without `--name` and samples, the type
+is named after the `title` of the schema. In the library:
+
+```mbt check
+///|
+test "widen a type with new samples" {
+  let may = @json2mbt.generate([
+    {
+      name: "Issue",
+      samples: [
+        @json2mbt.Sample::new("may.json", "{\"id\": 1, \"title\": \"a\"}"),
+      ],
+    },
+  ])
+  let saved = @json2mbt.SavedSchema::{
+    label: "issue.schema.json",
+    text: may.schemas["Issue"],
+  }
+  let june = @json2mbt.generate(
+    [
+      {
+        name: "Issue",
+        samples: [@json2mbt.Sample::new("june.json", "{\"id\": 3000000000}")],
+      },
+    ],
+    widen=Map([("Issue", saved)]),
+  )
+  assert_true(june.code.contains("  id : Int64\n"))
+  assert_true(june.code.contains("  title : String?\n"))
+}
+```
+
+The schema keeps no more than the types, so widening is not always what running
+on all the samples together would give:
+
+- a map stays a map, and objects told apart by a key stay so, without `--map`
+  or `--tag` given again, even if new samples have objects there whose keys
+  would not make them so;
+- an `Int64` place where new samples have fractions becomes `Json`, with a
+  warning, not `Double`: the earlier integers may have been beyond 2^53,
+  which a Double cannot hold exactly;
+- places that are `Int64` or `String` because the schema was written with
+  `--int64` or `--no-formats` stay so without them; given now, the options
+  act on every place.
+
+Unknown keys must be kept or rejected as when the schema was written, and a
+key given with `--tag` must be the one of the schema; otherwise it is an
+error. With several roots in the library, the maps and keys that tell objects
+apart of one schema hold for every root, as `--map` and `--tag` do. A schema
+is read for what json2mbt writes in one: a type, format, reference or
+description that json2mbt does not write is an `error[invalid-schema]` with
+the place in the schema, and other keywords, such as `minLength` added by
+hand, are passed over.
+
 ## What "the same JSON value" means
 
 Before writing anything, json2mbt decodes and encodes every sample with a
@@ -444,8 +522,9 @@ then samples labelled with their lines. `generate` takes the roots, each a
 name and its samples, and the options
 `unknown_keys` (`Keep` or `Reject`), `integers` (`Smallest` or
 `AlwaysInt64`), `maps` (the places of `--map`), `tags` (the keys of
-`--tag`) and `formats` (`false` for `--no-formats`). It gives the code, the test file, a JSON Schema of each root and the
-warnings, or raises
+`--tag`), `formats` (`false` for `--no-formats`) and `widen` (a
+`SavedSchema`, its label and text, for roots by name, as `--widen`). It gives
+the code, the test file, a JSON Schema of each root and the warnings, or raises
 `GenerateError` with every error. `type_name_for` turns a file name into a type
 name as the command does, with `item=true` for a file of JSON Lines.
 
@@ -467,6 +546,8 @@ Implemented, and tested on wasm, wasm-gc, js and native:
 - JSON Lines, a sample per line, and samples from the standard input;
 - types for dates and times, dates and UUIDs, which check and keep the text;
 - a JSON Schema of each type, checked against every sample;
+- widening a type with new samples from its schema, without the earlier
+  samples;
 - the command, with every problem reported at once.
 
 Not implemented yet:
@@ -481,16 +562,19 @@ Not implemented yet:
 - formats of strings other than RFC 3339 dates and times and UUIDs, such as
   times without a date, URIs or numbers written as strings, which stay
   `String`;
-- widening the types of earlier samples with new ones without the earlier
-  samples, and a playground in the browser.
+- a playground in the browser.
 
 ## How the generated code is checked
 
 Beyond the unit tests, `tools/check_generated.py` runs the command on many
 samples, puts the code and the test for each into a package of a scratch
 module, and requires that `moon fmt` changes nothing, that
-`moon check --deny-warn` passes, and that the round-trip tests pass; with
-`--schemas`, also that every sample is valid against the schema of its type:
+`moon check --deny-warn` passes, and that the round-trip tests pass. It also
+widens the schema of each type alone, which must give the same code and
+schema again, and, where the samples are several files, lines of JSON Lines
+or items of an array, widens the schema of the first half of them with the
+rest, and puts that code to the round-trip tests of all of them. With
+`--schemas`, it also checks that every sample is valid against the schema of its type:
 
 ```text
 python3 tools/corpus.py corpus
@@ -513,7 +597,9 @@ CI runs both for wasm, wasm-gc, js and native, and checks the schemas with
 jsonschema 4 from Ubuntu's `python3-jsonschema`, which knows draft 2020-12.
 With 1.0.0-rc2, json2mbt accepts all 220 files, and the code for every one of
 them, for the events with `--tag`, and for the 36 synthetic roots, passes the
-three checks, and every sample is valid against its schema. 28 of the files have places with
+three checks, and every sample is valid against its schema. The schema of
+each of the 257 types alone gives its code again, and 62 types widened from
+half their samples pass the round-trip tests of all of them. 28 of the files have places with
 several kinds of values, which give 165 enums, and 17 have maps, such as the
 responses of OpenAPI descriptions, keyed by HTTP status codes.
 

@@ -80,7 +80,7 @@ fn Inference::ty_schema(
         ("pattern", Json::string(format.pattern())),
       ])
     Json(reason) =>
-      Map([("description", Json::string("Any JSON value: \{reason}."))])
+      Map([("description", Json::string(json_description(reason)))])
     Array(item) =>
       Map([
         ("type", Json::string("array")),

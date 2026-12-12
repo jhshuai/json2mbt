@@ -6,7 +6,7 @@ import {
 }
 
 // Values
-pub fn generate(Array[Root], unknown_keys? : UnknownKeys, integers? : Integers, maps? : Array[String], tags? : Array[String], formats? : Bool) -> Generated raise GenerateError
+pub fn generate(Array[Root], unknown_keys? : UnknownKeys, integers? : Integers, maps? : Array[String], tags? : Array[String], formats? : Bool, widen? : Map[String, SavedSchema]) -> Generated raise GenerateError
 
 pub fn type_name_for(String, item? : Bool) -> String
 
@@ -56,6 +56,12 @@ pub(all) struct Sample {
   json_lines : Bool
 }
 pub fn Sample::new(String, String, json_lines? : Bool) -> Self
+
+pub(all) struct SavedSchema {
+  label : String
+  text : String
+}
+pub fn SavedSchema::title(Self) -> String?
 
 #derive(Eq, @debug.Debug)
 pub(all) enum Severity {
